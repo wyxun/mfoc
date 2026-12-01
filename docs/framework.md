@@ -54,7 +54,7 @@ Motor 在 PWM 提交成功后用最终占空比和本拍母线快照重建模型
 两处接线细节：
 
 - 辨识叶子按需要读取 `u_ab_previous`。磁链辨识把这份电压投影到区间中点的 dq 坐标系，见 [`mfoc_identification_algorithms.h`](../identification/include/mfoc_identification_algorithms.h)。
-- G431 的中断入口（宿主工程 `class/mfoc/mfoc_motor_irq.c`）绑定应用实例与 ADC 帧握手，按配置执行应用波形和耗时统计。库通过 `mfoc_motor_Step()` 提供单拍控制入口。
+- 在 MODUS 宿主中，两块板共用控制中断入口，各板绑定自己的 ADC 向量、采样帧应答和 Motor 实例。裸机工程可以在自己的 ADC 中断里于每个完整帧调用一次 `mfoc_motor_Step()`。
 
 ## 2. 三条全局约定
 

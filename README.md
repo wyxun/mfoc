@@ -23,7 +23,7 @@ make -C examples/host_sim NUMERIC=FIXED BACKEND=POSITION IDENTIFY=1
 
 ## 与 MODUS 集成
 
-`modus_template` 将本仓库固定为 `mfoc/` 子模块。其 `class/mfoc/` 是应用接入示例，`peripheral/<chip>/mfoc/` 负责芯片与功率板的 Port，`target/<chip>/` 提供目标整定，`src/motors/` 存放电机物理参数。这些目录由宿主维护。裸机工程可直接使用上一节的接口接入。使用宿主 perfc 状态机时，库与应用统一定义 `MFOC_USE_PERFC_FSM=1` 并提供 perfc 头文件。独立构建默认采用库内 C11 状态机。[MODUS 宿主工程](https://github.com/wyxun/modus_template) · [可选状态机接口](include/mfoc_pt.h)
+`modus_template` 将本仓库固定为 `mfoc/` 子模块。其 `class/mfoc/` 是应用接入示例，`peripheral/mfoc/` 维护共用的采样中断和母线交接，`peripheral/<chip>/mfoc/` 绑定具体芯片与功率板，`target/<chip>/` 提供目标整定，`src/motors/` 存放电机物理参数。这些目录由宿主维护。裸机工程可直接使用上一节的接口接入。使用宿主 perfc 状态机时，库与应用统一定义 `MFOC_USE_PERFC_FSM=1` 并提供 perfc 头文件。独立构建默认采用库内 C11 状态机。[MODUS 宿主工程](https://github.com/wyxun/modus_template) · [可选状态机接口](include/mfoc_pt.h)
 
 ## 模块与验证
 
