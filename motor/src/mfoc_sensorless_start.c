@@ -4,10 +4,9 @@
 
 #define MFOC_START_DEFAULT(value, fallback) ((value) != 0 ? (value) : (fallback))
 #define START_PU(value, fallback) MFOC_START_DEFAULT(value, MFOC_SCALAR(fallback))
+#define START_FLOAT(value, fallback) MFOC_START_DEFAULT(mfoc_to_float(value), fallback)
 
-/** @brief Resolve timing and the slew coefficients away from the ISR.
- * @param s Startup state. @param fs Nonzero sampling rate in Hz.
- * @param cfg Instance settings. @return Range check status. */
+/** @brief Resolve timing and slew coefficients for a nonzero sampling rate. */
 static mfoc_result_t _mfoc_sensorless_PrepareTiming(mfoc_sensorless_start_t *s,
     uint32_t fs, const mfoc_sensorless_start_cfg_t *cfg)
 {
@@ -17,19 +16,21 @@ static mfoc_result_t _mfoc_sensorless_PrepareTiming(mfoc_sensorless_start_t *s,
         MFOC_START_DEFAULT(cfg->stable_ms, MFOC_START_STABLE_MS) + 999U) / 1000U;
     const uint64_t iq_ticks = ((uint64_t)fs *
         MFOC_START_DEFAULT(cfg->iq_update_ms, MFOC_START_IQ_UPDATE_MS) + 999U) / 1000U;
-    const double blend = cfg->blend_turns_per_sec == MFOC_ZERO ?
-        MFOC_START_BLEND_TURNS_S : (double)cfg->blend_turns_per_sec / MFOC_ONE;
-    const double offset_step = 4294967296.0 * blend / fs;
-    if (timeout > UINT32_MAX || stable > UINT32_MAX || iq_ticks > UINT32_MAX ||
-        !(offset_step >= 1.0 && offset_step < 2147483648.0)) {
-        return MFOC_RESULT_OUT_OF_RANGE;
-    }
+#if defined(MFOC_NUMERIC_FIXED)
+    const float fallback = (float)MFOC_START_BLEND_TURNS_S;
+    const mfoc_scalar_t blend = MFOC_START_DEFAULT(cfg->blend_turns_per_sec,
+        fallback > 0.0f && fallback < 65536.0f ? MFOC_SCALAR(fallback) : 0);
+    const uint64_t offset_step = blend > 0 ? ((uint64_t)blend << 17U) / fs : 0U;
+#else
+    const float blend = START_PU(cfg->blend_turns_per_sec, MFOC_START_BLEND_TURNS_S);
+    const float offset_step = 4294967296.0f * blend / (float)fs;
+#endif
     const float iq_dt = (float)iq_ticks / (float)fs;
-    const float gain = iq_dt * MFOC_START_DEFAULT(
-        mfoc_to_float(cfg->iq_angle_gain), MFOC_START_IQ_ANGLE_GAIN);
-    const float slew = iq_dt * MFOC_START_DEFAULT(
-        mfoc_to_float(cfg->iq_slew_pu_s), MFOC_START_IQ_SLEW_PU_S);
-    if (!(gain >= 0.0f && slew >= 0.0f && isfinite(gain) && isfinite(slew))) {
+    const float gain = iq_dt * START_FLOAT(cfg->iq_angle_gain, MFOC_START_IQ_ANGLE_GAIN);
+    const float slew = iq_dt * START_FLOAT(cfg->iq_slew_pu_s, MFOC_START_IQ_SLEW_PU_S);
+    if (timeout > UINT32_MAX || stable > UINT32_MAX || iq_ticks > UINT32_MAX ||
+        !(offset_step >= 1 && offset_step < UINT32_C(2147483648)) ||
+        !(gain >= 0.0f && slew >= 0.0f && isfinite(gain) && isfinite(slew))) {
         return MFOC_RESULT_OUT_OF_RANGE;
     }
     s->timeout_ticks = (uint32_t)timeout;
@@ -54,8 +55,7 @@ mfoc_result_t mfoc_sensorless_start_Prepare(mfoc_sensorless_start_t *s,
     };
     if (!(s->run_min_speed_pu > MFOC_ZERO &&
           s->run_min_speed_pu <= s->handover_min_speed_pu &&
-          s->speed_window_ratio >= MFOC_ZERO &&
-          s->speed_window_ratio <= MFOC_ONE &&
+          s->speed_window_ratio >= MFOC_ZERO && s->speed_window_ratio <= MFOC_ONE &&
           s->capture_turns >= MFOC_ZERO && s->capture_turns <= MFOC_HALF &&
           s->iq_speed_gain >= MFOC_ZERO && s->iq_min_pu >= MFOC_ZERO) ||
         !mfoc_scalar_is_finite(s->handover_min_speed_pu) ||

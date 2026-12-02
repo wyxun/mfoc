@@ -147,13 +147,67 @@ static void instance_timing(void)
     assert(motor.sensorless_start.iq_gain == MFOC_SCALAR(0.25f * 0.003f));
     assert(motor.sensorless_start.iq_step == mfoc_from_float(
         mfoc_to_float(cfg.sensorless.iq_slew_pu_s) * 0.003f));
-    assert(motor.sensorless_start.offset_step == 268435);
 
     cfg.sensorless.handover_ms = UINT32_MAX;
     const unsigned port_inits = motor_port_fake.port_inits;
     assert(mfoc_motor_Init(&motor, &cfg) == MFOC_RESULT_OUT_OF_RANGE);
     assert(motor_port_fake.port_inits == port_inits);
     assert(motor.sensorless_start.timeout_ticks == 25616U);
+}
+
+/** @brief Check BAM32 step conversion and the disabled open-loop profile. */
+static void blend_step_boundaries(void)
+{
+    mfoc_sensorless_start_cfg_t cfg = {0};
+    mfoc_sensorless_start_t startup = {.offset_step = 42};
+    cfg.blend_turns_per_sec = MFOC_SCALAR(0.25f);
+    assert(mfoc_sensorless_start_Prepare(&startup, 0U, &cfg) == MFOC_RESULT_OK);
+    assert(startup.offset_step == 0 && startup.timeout_ticks == 0U);
+    assert(startup.run_min_speed_pu == MFOC_SCALAR(MFOC_RUN_MIN_SPEED_PU));
+
+    cfg.blend_turns_per_sec = MFOC_ZERO;
+    assert(mfoc_sensorless_start_Prepare(&startup, 20000U, &cfg) ==
+        MFOC_RESULT_OK);
+    const int32_t profile_step = startup.offset_step;
+    cfg.blend_turns_per_sec = MFOC_SCALAR(MFOC_START_BLEND_TURNS_S);
+    assert(mfoc_sensorless_start_Prepare(&startup, 20000U, &cfg) ==
+        MFOC_RESULT_OK);
+    assert(profile_step > 0 && startup.offset_step == profile_step);
+
+    const struct {
+        mfoc_scalar_t blend;
+        uint32_t sample_hz;
+        int32_t step; /* Zero indicates that the conversion must be rejected. */
+    } cases[] = {
+#if defined(MFOC_NUMERIC_FLOAT)
+        {1.0f, 7U, 613566784}, /* binary32 division before integer truncation */
+        {NAN, 20000U, 0},
+        {INFINITY, 20000U, 0},
+        {-INFINITY, 20000U, 0},
+        {0x1.fffffep-18f, 32768U, 0},
+        {0x1p-17f, 32768U, 1},
+        {0x1.fffffep13f, 32768U, 2147483520},
+        {0x1p14f, 32768U, 0},
+#else
+        {-1, 20000U, 0},
+        {INT32_MIN, 20000U, 0},
+        {1, 131073U, 0},
+        {1, 131072U, 1},
+        {INT32_MAX, 131072U, INT32_MAX},
+        {INT32_C(1073741824), 65536U, 0},
+        {INT32_MAX, 131071U, 0},
+#endif
+    };
+    for (unsigned n = 0U; n < sizeof(cases) / sizeof(cases[0]); ++n) {
+        cfg.blend_turns_per_sec = cases[n].blend;
+        const mfoc_result_t rc = mfoc_sensorless_start_Prepare(&startup,
+            cases[n].sample_hz, &cfg);
+        if (cases[n].step == 0) {
+            assert(rc == MFOC_RESULT_OUT_OF_RANGE);
+        } else {
+            assert(rc == MFOC_RESULT_OK && startup.offset_step == cases[n].step);
+        }
+    }
 }
 
 /** @brief Enter ACQUIRE only once a fractional ramp has reached target. */
@@ -372,6 +426,7 @@ int main(void)
     instance_handover(1);
     instance_handover(-1);
     instance_timing();
+    blend_step_boundaries();
     slow_ramp_acquisition();
 #if MFOC_SMO_STAGGER_SPEED_PI && defined(MFOC_NUMERIC_FIXED) && \
     MFOC_FEEDBACK_BACKEND == MFOC_FEEDBACK_SMO
