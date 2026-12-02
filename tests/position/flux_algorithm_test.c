@@ -11,8 +11,9 @@
 #include <stdio.h>
 #include <string.h>
 
-static const mfoc_flux_cfg_t cfg = {MFOC_MOTOR_RUN_FREQ_HZ, MFOC_SCALAR(400.0f),
-    MFOC_ONE, MFOC_HALF, MFOC_SCALAR(100.0f)};
+static const mfoc_flux_cfg_t cfg = {
+    .sample_hz = MFOC_MOTOR_RUN_FREQ_HZ, .speed_base_hz = MFOC_SCALAR(400.0f),
+    .gain = MFOC_ONE, .pll_kp = MFOC_HALF, .pll_ki = MFOC_SCALAR(100.0f)};
 static const mfoc_motor_params_t model = {7U, MFOC_ONE,
     MFOC_ONE, MFOC_ONE, MFOC_HALF, MFOC_ZERO};
 static unsigned failures;

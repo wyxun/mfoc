@@ -16,7 +16,7 @@
 -DMFOC_FEEDBACK_BACKEND=MFOC_FEEDBACK_POSITION
 ```
 
-同一个位置提供者也可用于观察。保留 `ENABLE_POSITION=1`，将 backend 设为已启用的 SMO，Encoder 仍会更新，常规闭环取 SMO 的输出。纯无感板可设 `ENABLE_POSITION=0` 并选择相应的已启用无感后端，此时公共 Port 头只声明采样、时钟、初始化和 PWM 接口。旧项目的 `MFOC_FEEDBACK_ENABLE_ENCODER`、`MFOC_FEEDBACK_ENCODER` 是兼容名称。
+同一个位置提供者也可用于观察。保留 `MFOC_FEEDBACK_ENABLE_POSITION=1`，将主反馈设为已启用的 SMO，再用 `MFOC_FEEDBACK_OBSERVE_POSITION=1` 请求 Feedback 在控制拍旁读物理位置。常规闭环仍取 SMO 的输出。纯无感板可设 `MFOC_FEEDBACK_ENABLE_POSITION=0` 并选择相应的无感后端。旧项目的 `MFOC_FEEDBACK_ENABLE_ENCODER`、`MFOC_FEEDBACK_ENCODER` 是兼容名称。
 
 启动、SMO、Flux 和 EKF 可在同一构建里使用各自 Init 配置中的采样率和基值。启用 HFI 或 Motor 辨识时，两者在编译期使用选定电机配置的电频率基值，采样率取 `MFOC_MOTOR_RUN_FREQ_HZ`。示例应用用同一份电机配置初始化 Motor。
 
@@ -54,6 +54,23 @@ CPPFLAGS += $(MFOC_INCLUDES) $(MFOC_MOTOR_CONFIG_FLAGS)
 
 独立库可以省略 `MFOC_MOTOR_CONFIG`，通过 `mfoc_motor_Init()` 传入实际电机参数。若启用 HFI 或辨识，电频率基值还要与同一构建的编译期设置一致（默认 400 Hz）。自己的 Makefile 可使用 `mfoc.mk` 提供的 `MFOC_MOTOR_CONFIG_FLAGS`。使用其他构建系统时，给库和应用统一定义 C 宏 `MFOC_MOTOR_CONFIG`，宏值为所选头文件的路径字符串。[选择入口](../include/mfoc_motor_config.h)
 
+## 换电机时怎样选择和整定反馈
+
+先用新电机的极对数、相电流峰值基值、电压基值和电频率基值建立一套单位。速度基值用电 Hz；机械转速从 rpm 换算成电 Hz 时乘极对数、除以 60。通过 `mfoc_motor_cfg_t` 设定 d/q 电流 PI、速度 PI、允许的电流和速度。每个 PI 的 `ki_ts` 已含其自身更新周期。速度 PI 输出的单位是电流 PU，电流 PI 输出的单位是电压 PU。板级 ADC 增益、电流符号、PWM 生效区间与硬件过流保护由 Port 所在项目确认。[数值契约](numeric-contract.md) · [Motor 配置](../motor/include/mfoc_motor.h) · [PI 配置](../control/include/mfoc_pi.h)
+
+| 反馈 | 换电机时实际可设置的内容 | 选型与验收条件 |
+| --- | --- | --- |
+| Encoder | 初始化参数包括方向、电零位、速度滤波和超时。Port 提供机械角、采样时刻和极对数 | 相邻有效样本的机械位移须小于半圈才能确定方向。更换相线或传感器安装方向后复核电零位。[Encoder](modules/encoder.md) |
+| Hall | `mfoc_hall_cfg_t` 接收六个 Hall 码、各扇区正向起始电角、速度基值和超时 | 使用本机的接线与零位标定。手转可检查码序与方向，绝对电角还需相位参考。[Hall](modules/hall.md) |
+| SMO | `feedback.smo` 设置采样频率、截止角频率、滑模增益、边界层和估计电流限幅。模型需要 Rs 和正的等轴电感 | 当前实现要求标幺 `ld == lq`。输出 `valid` 的判断依据是保持的估算速度非零；接管还须检查角差、速度差与连续稳定时间。[SMO](modules/smo.md) |
+| Flux | `feedback.flux` 设置采样频率、观测增益和 PLL 增益。模型还需要正的永磁磁链 | 同样要求 `ld == lq`。磁链估计非零即可给出有效输出；应在可观测转速用独立参考检验角差与接管。[Flux](modules/flux.md) |
+| EKF | FLOAT 的 `feedback.ekf` 设置采样频率、Q/R/P0、最低有效速度和角度、速度方差上限 | 要求 `ld == lq`、正的 Rs 和磁链。低速有效性受反电势和协方差约束，静止时初始电角须有其他取得途径。[EKF](../position/include/mfoc_ekf.h) |
+| HFI | 在项目配置头覆盖注入幅值、响应与凸极门槛、凸极符号、PLL、锁定和极性检测参数 | 八拍载波与解调时序固定。需实测该电机可分辨的高频响应，关闭磁极识别时还有半电周歧义。[HFI](../position/include/mfoc_hfi.h) |
+
+使用 Motor 时，以 `electrical_speed_base_hz` 为 SMO、Flux、EKF 和开环模块提供统一的电频率基值。所有编入的模型观测器都会在 Motor 初始化时校验参数，包括只作旁路观察的观测器。对于实测 Ld/Lq 差异显著的电机，应保留真实参数，并选用适用的反馈模型。无感开环斜坡用 `openloop.accel` 配置，接管最低速度、角差、稳定时间等可用项目级 `MFOC_START_*` 覆盖。[接管配置](../motor/include/mfoc_sensorless_start_config.h)
+
+反馈主后端、HFI 和部分启动整定按固件构建选择，项目重编后生效。控制实例可以持有不同 PI 或观测器参数，生产 Port 接口仍绑定一个功率级。现有旋转辨识的反电势门槛和升速窗口写在辨识实现中。各算法的实机适用范围以对应电机的验收记录为准。[Port 契约](port-contract.md) · [实机支持矩阵](support-matrix.md)
+
 ## MODUS 宿主的板与电机项目
 
 在主工程根目录选择项目，例如：
@@ -65,7 +82,7 @@ CPPFLAGS += $(MFOC_INCLUDES) $(MFOC_MOTOR_CONFIG_FLAGS)
 
 `src/motors/` 保存电机参数，板级整定位于 `target/<chip>/mfoc_config.h`。
 Hall 表和板级适配位于 `peripheral/<chip>/mfoc/`，MODUS 共用的 ADC
-控制 IRQ 位于 `class/mfoc/`。独立源码包提供 Port 契约和模板。
+控制 IRQ 位于 `peripheral/mfoc/`。独立源码包提供 Port 契约和模板。
 [AT32 项目说明](https://github.com/wyxun/modus_template/blob/f8a8beaf69ae0da1609b50836441d91f58280030/mfoc/docs/validation/2026-11-20-p12-at32f413.md#bldc5562d048-的-24-v-hall-构建)
 
 G431 参考项目通过 `MFOC_G431_FEEDBACK` 选择 Flux（默认）、SMO、HFI

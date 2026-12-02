@@ -754,7 +754,7 @@ static mfoc_result_t _mfoc_motor_SelectReference(mfoc_motor_t *motor,
             if (count > 1U && count == smo->c.speed_span) {
                 /* Feedback has advanced. Seed the first PI step one frame
                  * after a window update, accounting for PWM commit's tick. */
-                const uint8_t phase = smo->speed_count;
+                const uint16_t phase = smo->speed_count;
                 count = phase == 0U ? 1U : (uint16_t)(count - phase + 1);
             }
 #endif

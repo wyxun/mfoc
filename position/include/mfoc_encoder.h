@@ -9,6 +9,18 @@
 
 #include "mfoc_angle.h"
 
+/** @brief Convert raw mechanical counts to a wrapped BAM32 turn.
+ * @param count Unsigned encoder count, possibly spanning multiple turns.
+ * @param counts_per_rev Decoded counts per mechanical turn (including x4).
+ * @return Fraction of a turn rounded down, or zero for zero resolution. */
+static inline mfoc_angle_t mfoc_encoder_CountToBam32(uint32_t count,
+    uint32_t counts_per_rev)
+{
+    if (counts_per_rev == 0U) { return (mfoc_angle_t){0U}; }
+    return (mfoc_angle_t){(uint32_t)(((uint64_t)count << 32) /
+                                    counts_per_rev)};
+}
+
 /** @brief Encoder configuration on the Motor's electrical speed base.
  * electrical_zero is subtracted after direction and pole-pair conversion.
  * speed_filter_alpha is in [0,1]; 1 disables speed filtering.

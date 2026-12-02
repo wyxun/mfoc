@@ -30,6 +30,7 @@ typedef struct {
     mfoc_scalar_t gain;
     mfoc_scalar_t pll_kp;
     mfoc_scalar_t pll_ki;
+    mfoc_scalar_t saliency_tol; /**< Relative Ld/Lq tolerance. */
 } mfoc_flux_cfg_t;
 
 /** @brief Precomputed recurrence constants; no variable division in Step. */

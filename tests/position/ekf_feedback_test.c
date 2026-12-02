@@ -28,8 +28,11 @@ int main(void)
 {
     const mfoc_motor_params_t model = {7U, 1.0f, 1.0f, 1.0f, 0.5f, 0.0f};
     const mfoc_feedback_cfg_t cfg = {
-        .smo = {MFOC_MOTOR_RUN_FREQ_HZ, 4000U, 400.0f, 0.5f, 0.5f, 1.0f},
-        .flux = {MFOC_MOTOR_RUN_FREQ_HZ, 400.0f, 1.0f, 0.5f, 100.0f},
+        .smo = {.sample_hz = MFOC_MOTOR_RUN_FREQ_HZ, .cutoff_rad_s = 4000U,
+            .speed_base_hz = 400.0f, .h = 0.5f, .boundary = 0.5f,
+            .i_limit = 1.0f},
+        .flux = {.sample_hz = MFOC_MOTOR_RUN_FREQ_HZ, .speed_base_hz = 400.0f,
+            .gain = 1.0f, .pll_kp = 0.5f, .pll_ki = 100.0f},
         .ekf = {.sample_hz = MFOC_MOTOR_RUN_FREQ_HZ, .speed_base_hz = 400.0f,
             .q = {1e-6f, 1e-6f, 1e-7f, 1e-8f},
             .r = {1e-6f, 0.2e-6f, 2e-6f},

@@ -83,6 +83,18 @@
 #define MFOC_ABI_PRELOAD 0
 #endif
 
+#if MFOC_COMMISSIONING_ENABLE
+#define MFOC_ABI_COMM 1
+#else
+#define MFOC_ABI_COMM 0
+#endif
+
+#if MFOC_MOTOR_SW_OVERCURRENT_ENABLE
+#define MFOC_ABI_OC 1
+#else
+#define MFOC_ABI_OC 0
+#endif
+
 #if defined(MFOC_USE_PERFC_FSM) && MFOC_USE_PERFC_FSM
 #define MFOC_ABI_PERFC 1
 #else
@@ -99,15 +111,15 @@
 #error "Select a supported MFOC trig backend"
 #endif
 
-#define MFOC_ABI_TAG(n,b,p,s,h,f,e,i,m,w,d,pt,t) \
-    mfoc_abi_v1_##n##_b##b##_p##p##_s##s##_h##h##_f##f##_e##e \
-        ##_i##i##m##w##d##pt##_t##t
-#define MFOC_ABI_EXPAND(n,b,p,s,h,f,e,i,m,w,d,pt,t) \
-    MFOC_ABI_TAG(n,b,p,s,h,f,e,i,m,w,d,pt,t)
+#define MFOC_ABI_TAG(n,b,p,s,h,f,e,i,m,w,d,pt,t,c,oc) \
+    mfoc_abi_v2_##n##_b##b##_p##p##_s##s##_h##h##_f##f##_e##e \
+        ##_i##i##m##w##d##pt##_t##t##_c##c##_oc##oc
+#define MFOC_ABI_EXPAND(n,b,p,s,h,f,e,i,m,w,d,pt,t,c,oc) \
+    MFOC_ABI_TAG(n,b,p,s,h,f,e,i,m,w,d,pt,t,c,oc)
 #define MFOC_ABI_SIGNATURE MFOC_ABI_EXPAND(MFOC_ABI_NUM, MFOC_ABI_BACKEND, \
     MFOC_ABI_POS, MFOC_ABI_SMO, MFOC_ABI_HFI, MFOC_ABI_FLUX, MFOC_ABI_EKF, \
     MFOC_ABI_ID, MFOC_ABI_MODEL, MFOC_ABI_POLARITY, MFOC_ABI_PRELOAD, \
-    MFOC_ABI_PERFC, MFOC_ABI_TRIG)
+    MFOC_ABI_PERFC, MFOC_ABI_TRIG, MFOC_ABI_COMM, MFOC_ABI_OC)
 
 #if defined(__ELF__) && (defined(__GNUC__) || defined(__clang__))
 #define MFOC_ABI_ELF

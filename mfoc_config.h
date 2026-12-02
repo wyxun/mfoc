@@ -63,6 +63,21 @@
 #define MFOC_MOTOR_MODEL_UPDATE_ENABLE 0
 #endif
 
+/* Include active wiring and sensor commissioning in Motor. */
+#ifndef MFOC_COMMISSIONING_ENABLE
+#define MFOC_COMMISSIONING_ENABLE 0
+#endif
+
+/* Include the Motor phase-current trip in the sampling interrupt. */
+#ifndef MFOC_MOTOR_SW_OVERCURRENT_ENABLE
+#define MFOC_MOTOR_SW_OVERCURRENT_ENABLE 0
+#endif
+
+/* Default relative Ld/Lq tolerance for single-inductance observers. */
+#ifndef MFOC_OBSERVER_SALIENCY_TOL_DEFAULT
+#define MFOC_OBSERVER_SALIENCY_TOL_DEFAULT 0.05f
+#endif
+
 #include "include/mfoc_config_internal.h"
 
 #endif

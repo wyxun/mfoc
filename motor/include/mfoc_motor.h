@@ -24,6 +24,8 @@
 typedef struct {
     mfoc_scalar_t i_max; /* Positive phase-current amplitude limit, I/Ib. */
     mfoc_scalar_t speed_max; /* Electrical speed limit, omega_e/omega_base. */
+    mfoc_scalar_t i_fault; /**< Phase-current trip level in PU; 0 disables. */
+    uint16_t i_fault_samples; /**< Consecutive samples; 0 selects one. */
 } mfoc_motor_limits_t;
 
 /** @brief Selected reference type; changes are accepted while stopped. */
@@ -76,6 +78,8 @@ typedef struct {
     mfoc_pi_params_t speed;
     uint16_t speed_divider; /* 0: current mode; MFOC_SPEED_LOOP_DIVIDER: speed. */
     mfoc_openloop_cfg_t openloop; /* sample_hz=0 disables forced startup. */
+    uint32_t align_time_ms; /**< Zero selects MFOC_MOTOR_ALIGN_TIME_MS. */
+    mfoc_sensorless_start_cfg_t sensorless;
 } mfoc_motor_cfg_t;
 
 /** @brief Motor-owned runtime data; initialize before use.
@@ -130,6 +134,15 @@ typedef struct {
     };
     mfoc_sensorless_start_t sensorless_start;
 } mfoc_motor_t;
+
+/** @brief Read the most recent commanded open-loop electrical angle.
+ * @param motor Initialized Motor, with access serialized against Step.
+ * @return Forced-field angle in BAM32. */
+static inline mfoc_angle_t mfoc_motor_GetOpenLoopAngle(
+    const mfoc_motor_t *motor)
+{
+    return motor->openloop.angle;
+}
 
 /** @brief Validate/copy motor data and initialize current control in IDLE.
  * @param motor Instance; initialization requires inactive hardware.

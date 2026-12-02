@@ -65,7 +65,7 @@ static void speed_acquisition(void)
         .voltage_base_millivolt = 12000U,
         .electrical_speed_base_hz = MFOC_SCALAR(400.0f),
         .params = {7U, MFOC_HALF, MFOC_ONE, MFOC_ONE, MFOC_HALF, 0},
-        .limits = {MFOC_ONE, MFOC_ONE}, .core = {pi, pi, MFOC_ONE},
+        .limits = {.i_max = MFOC_ONE, .speed_max = MFOC_ONE}, .core = {pi, pi, MFOC_ONE},
         .speed = pi, .speed_divider = 3U};
     mfoc_motor_t motor = {0};
     motor_port_fake = (motor_port_fake_t){0};

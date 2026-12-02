@@ -95,10 +95,12 @@ int main(void)
     mfoc_motor_params_t model = {7U, MFOC_ONE, MFOC_ONE,
         MFOC_ONE, MFOC_HALF, MFOC_ZERO};
     mfoc_feedback_cfg_t cfg = {
-        .smo = {MFOC_MOTOR_RUN_FREQ_HZ, 4000U, MFOC_SCALAR(400.0f),
-            MFOC_HALF, MFOC_HALF, MFOC_ONE},
-        .flux = {MFOC_MOTOR_RUN_FREQ_HZ, MFOC_SCALAR(400.0f), MFOC_ONE,
-            MFOC_HALF, MFOC_SCALAR(100.0f)}};
+        .smo = {.sample_hz = MFOC_MOTOR_RUN_FREQ_HZ, .cutoff_rad_s = 4000U,
+            .speed_base_hz = MFOC_SCALAR(400.0f), .h = MFOC_HALF,
+            .boundary = MFOC_HALF, .i_limit = MFOC_ONE},
+        .flux = {.sample_hz = MFOC_MOTOR_RUN_FREQ_HZ,
+            .speed_base_hz = MFOC_SCALAR(400.0f), .gain = MFOC_ONE,
+            .pll_kp = MFOC_HALF, .pll_ki = MFOC_SCALAR(100.0f)}};
     mfoc_flux_t flux = {0};
     assert(mfoc_flux_Init(&flux, &cfg.flux, &model) == MFOC_RESULT_OK);
     assert(fabsf(mfoc_to_float(flux.c.flux_sq) - 0.25f) < 0.0001f);

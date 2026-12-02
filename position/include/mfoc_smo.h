@@ -9,6 +9,10 @@
 #include "mfoc_angle.h"
 #include "mfoc_motor_params.h"
 
+#ifndef MFOC_SMO_PARAM_MAX_PU
+#define MFOC_SMO_PARAM_MAX_PU 4.0f
+#endif
+
 /** @brief Init-only tuning; current/voltage share the Motor's PU bases.
  * h is sliding voltage/Vbase, boundary is current-error half-width/Ibase.
  * Caller supplies finite, representable settings. */
@@ -19,6 +23,10 @@ typedef struct {
     mfoc_scalar_t h;
     mfoc_scalar_t boundary;
     mfoc_scalar_t i_limit;
+    uint32_t speed_window_us;         /**< 0 selects the default 1 ms. */
+    mfoc_scalar_t speed_filter_alpha; /**< 0 selects unfiltered speed. */
+    mfoc_scalar_t min_bemf;           /**< Minimum valid back EMF, PU. */
+    mfoc_scalar_t saliency_tol;       /**< Relative Ld/Lq tolerance. */
 } mfoc_smo_cfg_t;
 
 /** @brief Precomputed recurrence and speed-window coefficients. */
@@ -32,7 +40,7 @@ typedef struct {
     mfoc_scalar_t i_limit;
     mfoc_scalar_t speed_scale; /* sample_hz / (span * base_hz). */
     mfoc_scalar_t phase_scale; /* 2*pi*base_hz / cutoff_rad_s. */
-    uint8_t speed_span;
+    uint16_t speed_span;
 } mfoc_smo_coeff_t;
 
 /** @brief Current integrator and back-EMF filter history for one axis. */
@@ -60,7 +68,7 @@ typedef struct {
     mfoc_scalar_t angle_sum;
     mfoc_scalar_t held_speed;
     mfoc_angle_t phase_advance;
-    uint8_t speed_count;
+    uint16_t speed_count;
     bool has_angle;
 } mfoc_smo_t;
 

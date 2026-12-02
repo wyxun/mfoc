@@ -101,14 +101,19 @@ def math_checks():
 
 
 class AB(ct.Structure):
-    _fields_ = [('a', ct.c_float), ('b', ct.c_float)]
+    _fields_ = [('qAlpha', ct.c_float), ('qBeta', ct.c_float)]
+
+
+class Angle(ct.Structure):
+    _fields_ = [('wBam32', ct.c_uint32)]
 
 
 class Cfg(ct.Structure):
-    _fields_ = [('fs', ct.c_uint32), ('base', ct.c_float),
+    _fields_ = [('sample_hz', ct.c_uint32), ('speed_base_hz', ct.c_float),
                 ('q', ct.c_float*4), ('r', ct.c_float*3),
                 ('p0', ct.c_float*4), ('min_speed', ct.c_float),
-                ('max_angle_var', ct.c_float), ('max_speed_var', ct.c_float)]
+                ('max_angle_var', ct.c_float), ('max_speed_var', ct.c_float),
+                ('saliency_tol', ct.c_float)]
 
 
 class Coeff(ct.Structure):
@@ -119,24 +124,24 @@ class Coeff(ct.Structure):
 
 
 class Model(ct.Structure):
-    _fields_ = [('poles', ct.c_uint16)] + [(v, ct.c_float) for v in
+    _fields_ = [('pole_pairs', ct.c_uint16)] + [(v, ct.c_float) for v in
         ('rs', 'ld', 'lq', 'flux', 'inertia')]
 
 
 class Ekf(ct.Structure):
-    _fields_ = [('c', Coeff), ('i', AB), ('speed', ct.c_float),
-                ('angle', ct.c_uint32), ('p', ct.c_float*10),
+    _fields_ = [('c', Coeff), ('i_hat', AB), ('speed', ct.c_float),
+                ('angle', Angle), ('p', ct.c_float*10),
                 ('has_sample', ct.c_bool)]
 
 
 class Output(ct.Structure):
-    _fields_ = [('angle', ct.c_uint32), ('speed', ct.c_float),
+    _fields_ = [('angle', Angle), ('speed', ct.c_float),
                 ('valid', ct.c_bool)]
 
 
 CFG = Cfg(20000, BASE, (1e-6, 1e-6, 1e-7, 1e-8),
           (1e-6, 0.0, 1e-6), (0.01, 0.01, 0.25, 1/12),
-          0.05, 0.000625, 0.0025)
+          0.05, 0.000625, 0.0025, 0.0)
 MODEL = Model(7, RS, LS, LS, FLUX, 0)
 
 
@@ -147,7 +152,8 @@ def covariance(e):
 
 
 def state(e):
-    return np.array([e.i.a, e.i.b, e.speed, e.angle / 2**32])
+    return np.array([e.i_hat.qAlpha, e.i_hat.qBeta, e.speed,
+                     e.angle.wBam32 / 2**32])
 
 
 def wrap(th):
@@ -159,6 +165,21 @@ def init(lib, cfg=CFG):
     assert lib.mfoc_ekf_Init(ct.byref(e), ct.byref(cfg),
                              ct.byref(MODEL)) == 0
     return e
+
+
+def check_layout(lib):
+    query = lib.ekf_reference_layout
+    query.argtypes = [ct.c_char_p]
+    query.restype = ct.c_size_t
+    for cls in (AB, Angle, Cfg, Coeff, Model, Ekf, Output):
+        name = cls.__name__
+        expected = {name: ct.sizeof(cls)}
+        expected.update({f'{name}.{field}': getattr(cls, field).offset
+                         for field, _ in cls._fields_})
+        for entry, value in expected.items():
+            actual = query(entry.encode('ascii'))
+            if value != actual:
+                raise RuntimeError(f'{entry}: ctypes {value} B, C {actual} B')
 
 
 def load_library(directory):
@@ -198,15 +219,15 @@ def c_oracle_checks(lib):
         a = rng.normal(size=(4, 4))*0.03
         p = a @ a.T + np.eye(4)*1e-4
         e.p[:] = p[UPPER]
-        e.i = AB(*rng.normal(size=2)*0.05)
+        e.i_hat = AB(*rng.normal(size=2)*0.05)
         e.speed = rng.uniform(-0.8, 0.8)
-        e.angle = int(rng.uniform(0, 1)*2**32)
+        e.angle.wBam32 = int(rng.uniform(0, 1)*2**32)
         e.has_sample = True
         u, z = AB(*rng.normal(size=2)*0.2), AB(*rng.normal(size=2)*0.05)
         x, p = state(e), covariance(e)
         f = jacobian(x)
-        xp, pp = batch(predict(x, [u.a, u.b]),
-                       f @ p @ f.T + np.diag(cfg.q), [z.a, z.b],
+        xp, pp = batch(predict(x, [u.qAlpha, u.qBeta]),
+                       f @ p @ f.T + np.diag(cfg.q), [z.qAlpha, z.qBeta],
                        np.array([[cfg.r[0], cfg.r[1]],
                                  [cfg.r[1], cfg.r[2]]]))
         out = Output()
@@ -285,7 +306,7 @@ def plant_checks(lib):
             eig = float(np.linalg.eigvalsh(covariance(e)).min())
             min_eigen = min(min_eigen, eig)
             assert eig >= -1e-9
-            errors_now.append(wrap(e.angle/2**32-angle[j])*360)
+            errors_now.append(wrap(e.angle.wBam32/2**32-angle[j])*360)
             speeds_now.append(e.speed-speed[j])
             valid_now.append(out.valid)
         errors.append(errors_now)
@@ -327,7 +348,7 @@ def long_check(lib, steps):
         assert np.isfinite(p).all() and eig >= -1e-9
         assert e.has_sample
         if k > 1000:
-            assert abs(wrap(e.angle/2**32-angle)) < .01
+            assert abs(wrap(e.angle.wBam32/2**32-angle)) < .01
             assert abs(e.speed-w) < .005
             valid_count += int(out.valid)
     # Standstill has no angle information; never claim validity at zero w.
@@ -349,6 +370,8 @@ def main():
     with tempfile.TemporaryDirectory(prefix='mfoc-ekf-reference-') as directory:
         lib = load_library(directory)
         try:
+            check_layout(lib)
+            print('C/ctypes sizes and field offsets match', flush=True)
             result.update(c_oracle_checks(lib))
             print('C posterior vs float64 batch Joseph passed', flush=True)
             result.update(plant_checks(lib))

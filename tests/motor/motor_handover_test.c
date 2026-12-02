@@ -17,7 +17,7 @@ static mfoc_motor_t start(int sign, uint32_t sample_hz, float base_hz)
         .voltage_base_millivolt = 12000U,
         .electrical_speed_base_hz = mfoc_from_float(base_hz),
         .params = {7U, MFOC_HALF, MFOC_HALF, MFOC_HALF, MFOC_ONE, 0},
-        .limits = {MFOC_ONE, MFOC_ONE},
+        .limits = {.i_max = MFOC_ONE, .speed_max = MFOC_ONE},
         .core = {pi, pi, MFOC_ONE}, .speed = pi, .speed_divider = 20U,
         .openloop = {.sample_hz = sample_hz, .accel = MFOC_SCALAR(0.5f)}};
     motor_port_fake = (motor_port_fake_t){0};

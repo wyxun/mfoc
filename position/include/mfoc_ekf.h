@@ -50,6 +50,7 @@ typedef struct {
     float min_speed;          /* Positive electrical speed PU magnitude. */
     float max_angle_var;      /* Positive posterior variance, turns squared. */
     float max_speed_var;      /* Positive posterior variance, speed PU squared. */
+    float saliency_tol;       /**< Relative Ld/Lq tolerance. */
 } mfoc_ekf_cfg_t;
 
 /** @brief Precomputed normalized-time recurrence and whitened noise. */

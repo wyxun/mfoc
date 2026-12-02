@@ -11,6 +11,18 @@
 #include <math.h>
 #include <stdio.h>
 
+/** @brief Map raw counts to a mechanical turn, including nonbinary CPR. */
+static void check_count_to_bam32(void)
+{
+    assert(mfoc_encoder_CountToBam32(123U, 0U).wBam32 == 0U);
+    assert(mfoc_encoder_CountToBam32(1U, 1000U).wBam32 == 0x00418937U);
+    assert(mfoc_encoder_CountToBam32(250U, 1000U).wBam32 == 0x40000000U);
+    assert(mfoc_encoder_CountToBam32(2500U, 2500U).wBam32 == 0U);
+    assert(mfoc_encoder_CountToBam32(4097U, 4096U).wBam32 == 0x00100000U);
+    assert(mfoc_encoder_CountToBam32(UINT32_MAX, 2500U).wBam32 ==
+           0xEB020C49U);
+}
+
 #if MFOC_FEEDBACK_ENABLE_POSITION
 static mfoc_encoder_t position;
 static mfoc_tick_t tick;
@@ -209,6 +221,7 @@ static void check_feedback(void)
  * @return Zero on success. */
 int main(void)
 {
+    check_count_to_bam32();
 #if MFOC_FEEDBACK_ENABLE_POSITION
     check_samples();
     check_direction_and_calibration();

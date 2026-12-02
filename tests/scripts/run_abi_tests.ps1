@@ -52,13 +52,15 @@ int main(void)
 '@ | Set-Content -LiteralPath $client -Encoding ascii
 
 function Invoke-Compiler {
-    param([string[]]$Arguments, [string]$Mismatch = '')
+    param([string[]]$Arguments, [string]$Mismatch = '',
+          [string]$ExpectedSignature = 'mfoc_abi_v2_')
     $ErrorActionPreference = 'Continue'
     $PSNativeCommandUseErrorActionPreference = $false
     $log = & $compiler @Arguments 2>&1
     $status = $LASTEXITCODE
     if ($Mismatch) {
-        if ($status -eq 0 -or ($log -join ' ') -notmatch 'undefined.*mfoc_abi_v1_') {
+        if ($status -eq 0 -or
+            ($log -join ' ') -notmatch "undefined.*$ExpectedSignature") {
             $log | Write-Output
             throw "ABI mismatch was not diagnosed: $Mismatch"
         }
@@ -89,6 +91,7 @@ foreach ($numeric in @('FLOAT', 'FIXED')) {
 
 $archive = Join-Path $output 'libmfoc-FLOAT.a'
 $float = '-DMFOC_NUMERIC_FLOAT=1'
+$base = $compile + $include + @($float, $none)
 $badExe = Join-Path $output "mismatch.$suffix"
 $cases = [ordered]@{
     numeric = @('-DMFOC_NUMERIC_FIXED=1', $none)
@@ -113,6 +116,26 @@ foreach ($case in $cases.GetEnumerator()) {
     Invoke-Compiler ($compile + $include + $case.Value + $link +
                     @($client, $archive, '-o', $badExe)) $case.Key
 }
+
+foreach ($flag in 'MFOC_COMMISSIONING_ENABLE', 'MFOC_MOTOR_SW_OVERCURRENT_ENABLE') {
+    $enabled = $base + "-D${flag}=1"
+    $member = Join-Path $output "$flag.o"
+    Invoke-Compiler ($enabled + @('-c', $source, '-o', $member))
+    Invoke-Compiler ($enabled + $link + @($client, $member, '-o', $badExe))
+    Invoke-Compiler ($enabled + $link + @($client, $archive, '-o', $badExe)) `
+        "$flag on in caller only"
+    Invoke-Compiler ($base + $link + @($client, $member, '-o', $badExe)) `
+        "$flag on in library only"
+}
+
+$legacy = Join-Path $library 'tests/abi/v1_numeric.c'
+$v1 = Join-Path $output 'v1-provider.o'
+Invoke-Compiler ($compile + @('-DTEST_V1_PROVIDER', '-c', $legacy, '-o', $v1))
+Invoke-Compiler ($compile + $link + @($legacy, $v1, '-o', $badExe))
+Invoke-Compiler ($compile + $link + @($legacy, $archive, '-o', $badExe)) `
+    'v1 caller with v2 library' 'mfoc_abi_v1_'
+Invoke-Compiler ($base + $link + @($client, $v1, '-o', $badExe)) `
+    'v2 caller with v1 library'
 
 $owner = Join-Path $output 'owner.c'
 $core = Join-Path $output 'core.c'
@@ -144,7 +167,6 @@ mfoc_result_t irq_step(mfoc_motor_t *motor)
     return mfoc_motor_Step(motor);
 }
 '@ | Set-Content -LiteralPath $irq -Encoding ascii
-$base = $compile + $include + @($float, $none)
 $member = Join-Path $output 'step.o'
 $stepArchive = Join-Path $output 'libstep.a'
 Invoke-Compiler ($base + @('-c', $core, '-o', $member))

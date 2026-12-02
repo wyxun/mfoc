@@ -15,7 +15,7 @@ static mfoc_motor_cfg_t config(void)
         .current_base_milliamp = 10000U, .voltage_base_millivolt = 12000U,
         .electrical_speed_base_hz = MFOC_SCALAR(400),
         .params = {7U, MFOC_ONE, MFOC_ONE, MFOC_ONE, MFOC_HALF, MFOC_ZERO},
-        .limits = {MFOC_ONE, MFOC_ONE}, .core = {pi, pi, MFOC_ONE},
+        .limits = {.i_max = MFOC_ONE, .speed_max = MFOC_ONE}, .core = {pi, pi, MFOC_ONE},
         .speed = pi, .speed_divider = 3U,
         .feedback = {
             .smo = {.sample_hz = MFOC_MOTOR_RUN_FREQ_HZ, .cutoff_rad_s = 4000U,

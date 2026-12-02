@@ -13,6 +13,12 @@ typedef struct {
     mfoc_angle_t start;
 } mfoc_hall_sector_t;
 
+/** @brief Behavior when no new edge arrives before timeout_ms. */
+typedef enum {
+    MFOC_HALL_TIMEOUT_ZERO_SPEED = 0,
+    MFOC_HALL_TIMEOUT_FAULT = 1,
+} mfoc_hall_timeout_policy_t;
+
 /** @brief Six sectors in increasing electrical angle, one full turn.
  * Codes 1..6 occur once each; adjacent codes differ by one bit.
  * Each sector spans less than half a turn. Board calibration owns phase zero.
@@ -21,6 +27,8 @@ typedef struct {
     mfoc_hall_sector_t sectors[6];
     mfoc_scalar_t electrical_speed_base_hz;
     uint32_t timeout_ms;
+    mfoc_scalar_t speed_filter_alpha; /**< 0 selects unfiltered speed. */
+    mfoc_hall_timeout_policy_t timeout_policy;
 } mfoc_hall_cfg_t;
 
 /** @brief One published sector, electrical anchor and measured velocity. */

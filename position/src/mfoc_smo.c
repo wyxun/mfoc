@@ -45,12 +45,12 @@ mfoc_result_t mfoc_smo_Init(mfoc_smo_t *smo, const mfoc_smo_cfg_t *cfg,
         return MFOC_RESULT_INVALID_ARGUMENT;
     }
     mfoc_smo_t next = {0};
-    uint32_t span = (cfg->sample_hz + 500U) / 1000U;
+    uint32_t span = (uint32_t)(((uint64_t)cfg->sample_hz + 500U) / 1000U);
     if (span == 0U) { span = 1U; }
     /* Keep the speed window at its intended 1 ms up to 127 kHz instead of
      * truncating it above 32 kHz; the angle sum still fits the Q15 carrier. */
     if (span > 127U) { span = 127U; }
-    next.c.speed_span = (uint8_t)span;
+    next.c.speed_span = (uint16_t)span;
 #if defined(MFOC_NUMERIC_FIXED)
     int64_t fs = (int64_t)cfg->sample_hz;
     int64_t wc = (int64_t)cfg->cutoff_rad_s;

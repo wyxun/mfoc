@@ -68,6 +68,7 @@ typedef struct {
 #endif
 #if MFOC_FEEDBACK_ENABLE_HFI
     bool observe_hfi; /**< Run HFI diagnostics in ordinary non-HFI control. */
+    mfoc_hfi_cfg_t hfi; /**< Zero fields select their HFI build defaults. */
 #endif
 } mfoc_feedback_cfg_t;
 

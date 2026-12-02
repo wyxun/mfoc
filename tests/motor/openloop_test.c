@@ -84,7 +84,7 @@ static mfoc_motor_cfg_t config(void)
         .electrical_speed_base_hz = MFOC_SCALAR(400.0f),
         .params = {7U, MFOC_SCALAR(0.1f), MFOC_SCALAR(0.2f),
             MFOC_SCALAR(0.2f), MFOC_ONE, MFOC_ZERO},
-        .limits = {MFOC_HALF, MFOC_SCALAR(0.75f)},
+        .limits = {.i_max = MFOC_HALF, .speed_max = MFOC_SCALAR(0.75f)},
         .core = {pi, pi, MFOC_ONE},
         .openloop = {MFOC_MOTOR_RUN_FREQ_HZ, MFOC_SCALAR(400.0f), MFOC_SCALAR(0.2f)},
     };
@@ -128,14 +128,14 @@ static void lifecycle(void)
     motor_port_fake.position_run = MFOC_RESULT_IO;
     for (unsigned i = 0U; i < 10U; ++i) {
         assert(mfoc_motor_Step(&motor) == MFOC_RESULT_OK);
-        assert(motor.openloop.angle.wBam32 == 0U);
+        assert(mfoc_motor_GetOpenLoopAngle(&motor).wBam32 == 0U);
     }
     motor_port_fake.time_ms = MFOC_MOTOR_ALIGN_TIME_MS + 1U;
     assert(mfoc_motor_Run(&motor) == MFOC_RESULT_OK);
     assert(!motor.hold_active && motor_port_fake.calibrations == 0U);
     assert(motor.openloop.mode == MFOC_OPENLOOP_ROTATE);
     assert(mfoc_motor_Step(&motor) == MFOC_RESULT_OK);
-    assert(motor.openloop.angle.wBam32 > 0U);
+    assert(mfoc_motor_GetOpenLoopAngle(&motor).wBam32 > 0U);
     assert(motor_port_fake.feedback_reads == 11U);
     assert(motor.fixed_id == MFOC_HALF);
     assert(motor.previous_core_output.u.qQ == MFOC_ZERO);
@@ -153,7 +153,7 @@ static void lifecycle(void)
         motor_port_fake.current.qW, &ab);
     mfoc_scalar_t sine = MFOC_ZERO;
     mfoc_scalar_t cosine = MFOC_ZERO;
-    mfoc_angle_sincos(motor.openloop.angle, &sine, &cosine);
+    mfoc_angle_sincos(mfoc_motor_GetOpenLoopAngle(&motor), &sine, &cosine);
     mfoc_dq_t expected = {0};
     mfoc_park_cached(&ab, sine, cosine, &expected);
     assert(motor.previous_core_output.i.qD == expected.qD);

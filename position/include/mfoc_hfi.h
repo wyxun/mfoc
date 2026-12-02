@@ -50,6 +50,9 @@
 #ifndef MFOC_HFI_LOCK_CYCLES
 #define MFOC_HFI_LOCK_CYCLES 64U
 #endif
+#ifndef MFOC_HFI_UNLOCK_CYCLES
+#define MFOC_HFI_UNLOCK_CYCLES 3U
+#endif
 #ifndef MFOC_HFI_STARTUP_MS
 #define MFOC_HFI_STARTUP_MS 500U
 #endif
@@ -92,6 +95,35 @@
 #define MFOC_HFI_REST_SPEED MFOC_SCALAR(0.0005f)
 #endif
 #endif
+
+/** @brief Motor-specific HFI tuning. Zero fields select their macro defaults.
+ * Voltage/current/speed are PU, lock_error is in electrical turns, and PLL
+ * gains apply once per completed eight-sample carrier group. */
+typedef struct {
+    mfoc_scalar_t voltage;
+    mfoc_scalar_t response_min;
+    mfoc_scalar_t saliency_min;
+    mfoc_scalar_t pll_kp;
+    mfoc_scalar_t pll_ki;
+    mfoc_scalar_t speed_max;
+    mfoc_scalar_t lock_error;
+    uint32_t startup_ms;
+    uint16_t lock_cycles;
+    uint16_t unlock_limit; /**< Consecutive bad groups before loss of lock. */
+    int8_t saliency_sign;  /**< +1 for Ld < Lq, -1 for Ld > Lq. */
+#if MFOC_HFI_ENABLE_POLARITY
+    mfoc_scalar_t polarity_voltage;
+    mfoc_scalar_t polarity_contrast;
+    mfoc_scalar_t polarity_current_max;
+    mfoc_scalar_t rest_current;
+    mfoc_scalar_t rest_voltage;
+    mfoc_scalar_t rest_speed;
+    uint32_t rest_ms;
+    uint32_t polarity_samples;
+    uint8_t polarity_pairs;
+    int8_t polarity_sign;
+#endif
+} mfoc_hfi_cfg_t;
 
 /** @brief ISR-owned injection sequence; failure is latched until Init. */
 typedef enum {

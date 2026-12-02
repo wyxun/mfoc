@@ -6,6 +6,22 @@
 #include "mfoc_feedback.h"
 #include "mfoc_openloop.h"
 
+/** @brief Motor startup tuning. Zero selects the default for that field. */
+typedef struct {
+    mfoc_scalar_t handover_min_speed_pu;
+    mfoc_scalar_t run_min_speed_pu;
+    mfoc_scalar_t speed_window; /**< Fraction of commanded speed. */
+    uint32_t handover_ms;       /**< Total acquisition time budget. */
+    uint32_t stable_ms;         /**< Continuous qualification time. */
+    mfoc_scalar_t capture_turns; /**< Electrical angle capture band. */
+    mfoc_scalar_t blend_turns_per_sec;
+    uint32_t iq_update_ms;
+    mfoc_scalar_t iq_angle_gain;
+    mfoc_scalar_t iq_speed_gain;
+    mfoc_scalar_t iq_slew_pu_s;
+    mfoc_scalar_t iq_min_pu;
+} mfoc_sensorless_start_cfg_t;
+
 /** @brief Angle handover stages, independent of current/speed mode. */
 typedef enum {
     MFOC_SENSORLESS_START_NONE = 0, /* Normal feedback control. */
