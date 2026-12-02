@@ -11,15 +11,12 @@
 static mfoc_result_t _mfoc_sensorless_PrepareTiming(mfoc_sensorless_start_t *s,
     uint32_t fs, const mfoc_sensorless_start_cfg_t *cfg)
 {
-    const uint32_t timeout_ms =
-        MFOC_START_DEFAULT(cfg->handover_ms, MFOC_START_HANDOVER_MS);
-    const uint32_t stable_ms =
-        MFOC_START_DEFAULT(cfg->stable_ms, MFOC_START_STABLE_MS);
-    const uint32_t iq_ms =
-        MFOC_START_DEFAULT(cfg->iq_update_ms, MFOC_START_IQ_UPDATE_MS);
-    const uint64_t timeout = (uint64_t)fs * timeout_ms / 1000U;
-    const uint64_t stable = ((uint64_t)fs * stable_ms + 999U) / 1000U;
-    const uint64_t iq_ticks = ((uint64_t)fs * iq_ms + 999U) / 1000U;
+    const uint64_t timeout = (uint64_t)fs *
+        MFOC_START_DEFAULT(cfg->handover_ms, MFOC_START_HANDOVER_MS) / 1000U;
+    const uint64_t stable = ((uint64_t)fs *
+        MFOC_START_DEFAULT(cfg->stable_ms, MFOC_START_STABLE_MS) + 999U) / 1000U;
+    const uint64_t iq_ticks = ((uint64_t)fs *
+        MFOC_START_DEFAULT(cfg->iq_update_ms, MFOC_START_IQ_UPDATE_MS) + 999U) / 1000U;
     const double blend = cfg->blend_turns_per_sec == MFOC_ZERO ?
         MFOC_START_BLEND_TURNS_S : (double)cfg->blend_turns_per_sec / MFOC_ONE;
     const double offset_step = 4294967296.0 * blend / fs;

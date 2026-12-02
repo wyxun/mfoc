@@ -37,7 +37,7 @@ static bool _mfoc_identification_ProfileValid(
     /* Both inertia seek margins must stay within the observable speed band. */
     const float low = 1.0f / MFOC_IDENTIFICATION_INERTIA_LOW_DIV;
     const float high = MFOC_IDENTIFICATION_INERTIA_HIGH_RATIO;
-    return POSITIVE_UNIT(MFOC_IDENTIFICATION_ROTATION_TARGET_RATIO) &&
+    return MFOC_ROTATION_RATE_SUPPORTED && POSITIVE_UNIT(MFOC_IDENTIFICATION_ROTATION_TARGET_RATIO) &&
         POSITIVE_UNIT(MFOC_IDENTIFICATION_ROTATION_EMF_MIN_PU) &&
         POSITIVE_UNIT(MFOC_IDENTIFICATION_ROTATION_ANGLE_ERROR_PU) &&
         MFOC_IDENTIFICATION_ROTATION_ANGLE_ERROR_PU <= 0.5f &&
@@ -55,10 +55,8 @@ mfoc_result_t mfoc_identification_Start(mfoc_identification_t *id,
     mfoc_identification_operation_t operation, mfoc_scalar_t bus)
 {
     if (id == NULL || model == NULL) { return MFOC_RESULT_NULL; }
-    if (!(bus > MFOC_ZERO) || !mfoc_scalar_is_finite(bus)) {
-        return MFOC_RESULT_INVALID_ARGUMENT;
-    }
-    if (operation < MFOC_IDENTIFICATION_ELECTRICAL ||
+    if (!(bus > MFOC_ZERO) || !mfoc_scalar_is_finite(bus) ||
+        operation < MFOC_IDENTIFICATION_ELECTRICAL ||
         operation > MFOC_IDENTIFICATION_RESISTANCE) {
         return MFOC_RESULT_INVALID_ARGUMENT;
     }
@@ -71,8 +69,6 @@ mfoc_result_t mfoc_identification_Start(mfoc_identification_t *id,
     }
     if (operation == MFOC_IDENTIFICATION_FLUX ||
         operation == MFOC_IDENTIFICATION_INERTIA) {
-        /* Low-rate builds can still use the standstill experiments. */
-        if (!MFOC_ROTATION_RATE_SUPPORTED) { return MFOC_RESULT_OUT_OF_RANGE; }
         if (!(model->rs >= MFOC_SCALAR(MFOC_MOTOR_RS_MIN_PU) &&
               model->rs <= MFOC_SCALAR(MFOC_MOTOR_RS_MAX_PU) &&
               model->ld >= MFOC_SCALAR(MFOC_MOTOR_L_MIN_PU) &&

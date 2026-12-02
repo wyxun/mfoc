@@ -5,7 +5,6 @@
  * @date 2026-10-20
  */
 #include "mfoc_pi.h"
-#include <float.h>
 #include <stddef.h>
 
 mfoc_result_t mfoc_pi_SuggestCurrentGains(mfoc_scalar_t rs,
@@ -14,26 +13,46 @@ mfoc_result_t mfoc_pi_SuggestCurrentGains(mfoc_scalar_t rs,
 {
     if (kp == NULL || ki_ts == NULL) { return MFOC_RESULT_NULL; }
     if (kp == ki_ts) { return MFOC_RESULT_INVALID_ARGUMENT; }
-    const double hz = (double)bandwidth_hz / MFOC_ONE;
-    if (!(rs > 0 && inductance > 0 && base_hz > 0 && hz > 0.0) ||
-        !mfoc_scalar_is_finite(base_hz) || hz * 10.0 > sample_hz) {
+    if (!(rs > 0 && inductance > 0 && base_hz > 0 && bandwidth_hz > 0) ||
+        sample_hz == 0U) {
         return MFOC_RESULT_OUT_OF_RANGE;
     }
-    /* Compute in the output carrier's units. Widen before multiplication. */
-    const double p = (double)inductance * bandwidth_hz / base_hz;
-    const double i = (double)rs * 6.283185307179586 * hz / sample_hz;
 #if defined(MFOC_NUMERIC_FIXED)
-    if (p < 0.5 || i < 0.5 || p >= (double)INT32_MAX + 0.5 ||
-        i >= (double)INT32_MAX + 0.5) { return MFOC_RESULT_OUT_OF_RANGE; }
-    *kp = (int32_t)(p + 0.5);
-    *ki_ts = (int32_t)(i + 0.5);
-#else
-    if (p > FLT_MAX || i > FLT_MAX || (float)p == 0 || (float)i == 0) {
+    if ((int64_t)bandwidth_hz * 10 > (int64_t)sample_hz * MFOC_Q_SCALE) {
         return MFOC_RESULT_OUT_OF_RANGE;
     }
-    *kp = (float)p;
-    *ki_ts = (float)i;
+    const int64_t p = ((int64_t)inductance * bandwidth_hz + base_hz / 2) / base_hz;
+    /* Little-endian Q128 digits of pi/8192. Keep floor(2*Ki_raw*fs)
+     * with bounded int64 partial products; see docs/validation/motor-tuning.md. */
+    static const uint16_t pi_over_8192[] = {
+        0x1b83, 0x5170, 0x98cc, 0x4698, 0x2d18, 0x5444, 0x21fb, 0x0019};
+    const int64_t product = (int64_t)rs * bandwidth_hz;
+    int64_t scaled = 0;
+    for (unsigned k = 0; k < sizeof(pi_over_8192) / sizeof(pi_over_8192[0]); ++k) {
+        const int64_t digit = pi_over_8192[k];
+        scaled = (product >> 16) * digit +
+            ((scaled + (product & UINT16_MAX) * digit) >> 16);
+    }
+    const int64_t i = (scaled / sample_hz + 1) / 2;
+    if (p == 0 || p > INT32_MAX || i == 0) { return MFOC_RESULT_OUT_OF_RANGE; }
+#else
+    /* Split fs into exactly representable parts when checking 10*bw <= fs. */
+    const uint32_t tail = sample_hz > (1U << 24) ? sample_hz & 255U : 0U;
+    if (!isfinite(rs) || !isfinite(inductance) || !isfinite(base_hz) ||
+        fmaf(bandwidth_hz, 10.0f, -(float)(sample_hz - tail)) > (float)tail) {
+        return MFOC_RESULT_OUT_OF_RANGE;
+    }
+    int eb, el, ef, er;
+    const float bw = frexpf(bandwidth_hz, &eb);
+    const float pm = frexpf(inductance, &el) * (bw / frexpf(base_hz, &ef));
+    const float im = frexpf(rs, &er) * bw * (6.283185307f / (float)sample_hz);
+    const float p = scalbnf(pm, el + eb - ef), i = scalbnf(im, er + eb);
+    if (!(p > 0.0f && i > 0.0f && isfinite(p) && isfinite(i))) {
+        return MFOC_RESULT_OUT_OF_RANGE;
+    }
 #endif
+    *kp = (mfoc_scalar_t)p;
+    *ki_ts = (mfoc_scalar_t)i;
     return MFOC_RESULT_OK;
 }
 

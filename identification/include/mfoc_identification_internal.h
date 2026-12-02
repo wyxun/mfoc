@@ -106,14 +106,6 @@ static inline bool mfoc_identification_OwnsControl(
     return id->stage != MFOC_IDENTIFICATION_STAGE_NONE;
 }
 
-/** @brief The foreground can publish new work only between sampling ISRs.
- * @param id Instance. @return True if the current stage accepts samples. */
-static inline bool mfoc_identification_IsSampling(
-    const mfoc_identification_t *id)
-{
-    return id->state == MFOC_IDENTIFICATION_RUNNING && !id->stage_done;
-}
-
 /** @brief Dispatch a ready stage, from the published stage snapshot.
  * @param id Sampling instance. @param stage Published stage.
  * @param input Samples. @param output Request for this frame.
@@ -130,7 +122,7 @@ static inline mfoc_identification_control_t mfoc_identification_StepFrame(
     const mfoc_identification_input_t *input, mfoc_identification_output_t *output)
 {
     if (frame.stage != MFOC_IDENTIFICATION_STAGE_COMPLETE &&
-        mfoc_identification_IsSampling(id)) {
+        id->state == MFOC_IDENTIFICATION_RUNNING && !id->stage_done) {
         return mfoc_identification_SampleStage(id, input, output, frame.stage);
     }
     *output = (mfoc_identification_output_t){.angle = id->angle};

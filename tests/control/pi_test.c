@@ -6,6 +6,7 @@
  */
 #include "mfoc_pi.h"
 #include <assert.h>
+#include <float.h>
 #include <math.h>
 #include <stddef.h>
 #include <stdio.h>
@@ -222,6 +223,45 @@ static void gain_boundaries(void)
     assert(kp == -MFOC_ONE && ki == -MFOC_ONE);
     assert(mfoc_pi_SuggestCurrentGains(MFOC_ONE, MFOC_ONE, MFOC_ONE,
         10U, MFOC_ONE, &kp, &ki) == MFOC_RESULT_OK);
+#if defined(MFOC_NUMERIC_FIXED)
+    /* Kp rounds a positive half count up, and rejects a smaller value. */
+    assert(mfoc_pi_SuggestCurrentGains(MFOC_ONE, 1, 2, 1U, 1, &kp, &ki) == MFOC_RESULT_OK);
+    assert(kp == 1 && ki == 6);
+    assert(mfoc_pi_SuggestCurrentGains(MFOC_ONE, 1, 3, 1U, 1, &kp, &ki) == MFOC_RESULT_OUT_OF_RANGE);
+    assert(kp == 1 && ki == 6);
+    /* Adjacent Q15 bandwidth values straddle half a Ki count. */
+    assert(mfoc_pi_SuggestCurrentGains(1, 1, 1, 20000U, 52151891, &kp, &ki) == MFOC_RESULT_OUT_OF_RANGE);
+    assert(kp == 1 && ki == 6);
+    assert(mfoc_pi_SuggestCurrentGains(1, 1, 1, 20000U, 52151892, &kp, &ki) == MFOC_RESULT_OK);
+    assert(kp == 52151892 && ki == 1);
+    assert(mfoc_pi_SuggestCurrentGains(INT32_MAX, 1, 1, 655360U, INT32_MAX, &kp, &ki) == MFOC_RESULT_OK);
+    assert(kp == INT32_MAX && ki == 1349303769);
+    /* Continued-fraction neighbors of 8/pi straddle exact half counts at
+     * bandwidth 1024 raw. The last upper neighbor is within 5e-19 of 0.5. */
+    const struct { int32_t rs; uint32_t fs; int32_t expected; } close[] = {
+        {364912, 143301U, 0}, {364913, 143301U, 0}, {364914, 143301U, 1},
+        {27235615, 10695401U, 0}, {340262731, 133620862U, 1},
+        {3 * 364913, 143301U, 1}, {3 * 340262731, 133620862U, 2}};
+    for (unsigned k = 0; k < sizeof(close) / sizeof(close[0]); ++k) {
+        kp = ki = -MFOC_ONE;
+        mfoc_result_t rc = mfoc_pi_SuggestCurrentGains(close[k].rs, MFOC_ONE,
+            MFOC_ONE, close[k].fs, 1024, &kp, &ki);
+        if (close[k].expected == 0) {
+            assert(rc == MFOC_RESULT_OUT_OF_RANGE && kp == -MFOC_ONE && ki == -MFOC_ONE);
+        } else {
+            assert(rc == MFOC_RESULT_OK && kp == 1024 && ki == close[k].expected);
+        }
+    }
+#else
+    assert(mfoc_pi_SuggestCurrentGains(FLT_MAX, FLT_MAX / 2, 20.0f, 200U,
+        20.0f, &kp, &ki) == MFOC_RESULT_OK);
+    assert(kp == FLT_MAX / 2 && fabsf(ki / FLT_MAX - 0.6283185f) < 2e-7f);
+    assert(mfoc_pi_SuggestCurrentGains(FLT_MAX, 1.0f, FLT_TRUE_MIN, 1U,
+        FLT_TRUE_MIN, &kp, &ki) == MFOC_RESULT_OK);
+    assert(kp == 1.0f && ki > 0.0f);
+    assert(mfoc_pi_SuggestCurrentGains(1.0f, 1.0f, 1.0f, UINT32_MAX,
+        429496736.0f, &kp, &ki) == MFOC_RESULT_OUT_OF_RANGE);
+#endif
 }
 
 /** @brief Run standalone controller contracts. @return Zero on success. */
