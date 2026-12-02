@@ -2,7 +2,8 @@ param(
     [string]$OutputDirectory = '',
     [switch]$ExportOnly,
     [switch]$Quick,
-    [string]$VerifyPackage = ''
+    [string]$VerifyPackage = '',
+    [switch]$VirtualMatrix
 )
 
 $ErrorActionPreference = 'Stop'
@@ -116,7 +117,8 @@ if ($VerifyPackage) {
     }
     $exportedExample = Join-Path $package 'examples/host_sim'
     New-Item -ItemType Directory -Path $exportedExample -Force | Out-Null
-    foreach ($file in @('Makefile', 'consumer.c', 'virtual_motor.c', 'README.md')) {
+    foreach ($file in @('Makefile', 'consumer.c', 'virtual_motor.c', 'README.md',
+                        'sim_pmsm.h', 'sim_pmsm.c')) {
         Copy-Item -LiteralPath (Join-Path $library "examples/host_sim/$file") `
             -Destination $exportedExample
     }
@@ -217,17 +219,24 @@ try {
                          'GCC_EXEC_PREFIX', 'COMPILER_PATH', 'NUMERIC',
                          'BACKEND', 'POSITION', 'SMO', 'HFI', 'FLUX', 'EKF',
                          'IDENTIFY', 'MODEL_UPDATE', 'TRIG',
+                         'PRELOAD', 'OVERCURRENT', 'SCENARIO', 'CSV', 'CHECK',
+                         'REGRESSION_ARGS',
                          'MFOC_MOTOR_CONFIG')) {
         $environment[$name] = [Environment]::GetEnvironmentVariable($name)
         Remove-Item -LiteralPath "Env:$name" -ErrorAction SilentlyContinue
     }
     & $make.Source --version | Select-Object -First 1 | Write-Output
     & gcc --version | Select-Object -First 1 | Write-Output
+    $scenarios = @('current')
+    if (!$Quick) { $scenarios += @('speed', 'hall', 'encoder', 'fault', 'dual') }
     foreach ($numeric in @('FLOAT', 'FIXED')) {
-        & $make.Source --no-print-directory virtual CC=gcc MFOC_ROOT=../.. `
-            "NUMERIC=$numeric" BACKEND=POSITION
-        if ($LASTEXITCODE -ne 0) {
-            throw "Virtual motor replay failed: $numeric"
+        foreach ($scenario in $scenarios) {
+            & $make.Source --no-print-directory virtual CC=gcc MFOC_ROOT=../.. `
+                "NUMERIC=$numeric" BACKEND=POSITION "SCENARIO=$scenario"
+            if ($LASTEXITCODE -ne 0) {
+                throw "Virtual motor example failed: $numeric/$scenario"
+            }
+            Write-Output "Standalone virtual example passed $numeric/$scenario"
         }
         if ($Quick) {
             $backends = @('POSITION')
@@ -256,12 +265,34 @@ try {
         }
     }
     if (!$Quick) {
+        & $make.Source --no-print-directory virtual CC=gcc MFOC_ROOT=../.. `
+            NUMERIC=FLOAT BACKEND=SMO SCENARIO=sensorless
+        if ($LASTEXITCODE -ne 0) { throw 'Virtual sensorless example failed.' }
+        Write-Output 'Standalone virtual example passed FLOAT/sensorless (SMO)'
+
+        # Each run uses the same build directory and scores the first PWM response.
+        foreach ($delay in @(0, 1, 0)) {
+            $switchLog = & $make.Source --no-print-directory virtual-regression `
+                CC=gcc MFOC_ROOT=../.. NUMERIC=FLOAT BACKEND=POSITION `
+                CHECK=model "PRELOAD=$delay"
+            $code = $LASTEXITCODE
+            $switchLog | Write-Output
+            $expected = '(?m)^PWM first response k\+' + (1 + $delay) + ' '
+            if ($code -ne 0 -or ($switchLog -join "`n") -notmatch $expected) {
+                throw "Virtual motor preload switch failed: PRELOAD=$delay"
+            }
+        }
         Test-Replay -Options @('NUMERIC=FLOAT', 'BACKEND=SMO', 'TRIG=LIBM')
         Test-Replay -Options @('NUMERIC=FIXED', 'BACKEND=EKF') `
             -ExpectedError 'EKF.*FLOAT'
         Test-Replay -Options @('NUMERIC=FIXED', 'TRIG=LIBM') `
             -ExpectedError 'Fixed mfoc requires LUT or direct MFOC trig binding'
         & (Join-Path $PSScriptRoot 'run_abi_tests.ps1') -LibraryRoot $copy
+    }
+    if ($VirtualMatrix) {
+        & $make.Source --no-print-directory virtual-matrix CC=gcc MFOC_ROOT=../.. `
+            CHECK=all
+        if ($LASTEXITCODE -ne 0) { throw 'Virtual motor regression matrix failed.' }
     }
 } finally {
     Pop-Location

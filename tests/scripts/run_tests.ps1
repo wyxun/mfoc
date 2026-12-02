@@ -74,4 +74,4 @@ foreach ($backend in @(0, 2, 3, 4, 5)) {
 & (Join-Path $PSScriptRoot 'run_ekf_tests.ps1')
 & (Join-Path $PSScriptRoot 'run_hfi_tests.ps1')
 & (Join-Path $PSScriptRoot 'run_per_unit_tests.ps1')
-& (Join-Path $PSScriptRoot 'check_standalone.ps1')
+& (Join-Path $PSScriptRoot 'check_standalone.ps1') -VirtualMatrix
