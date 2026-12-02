@@ -113,7 +113,7 @@
 
 #define MFOC_ABI_TAG(n,b,p,s,h,f,e,i,m,w,d,pt,t,c,oc) \
     mfoc_abi_v2_##n##_b##b##_p##p##_s##s##_h##h##_f##f##_e##e \
-        ##_i##i##m##w##d##pt##_t##t##_c##c##_oc##oc
+        ##_i##i##m##w##d##pt##_t##t##_c##c##_oc##oc##_motor_rc1
 #define MFOC_ABI_EXPAND(n,b,p,s,h,f,e,i,m,w,d,pt,t,c,oc) \
     MFOC_ABI_TAG(n,b,p,s,h,f,e,i,m,w,d,pt,t,c,oc)
 #define MFOC_ABI_SIGNATURE MFOC_ABI_EXPAND(MFOC_ABI_NUM, MFOC_ABI_BACKEND, \
@@ -215,6 +215,7 @@ __asm__(".pushsection .rodata.mfoc_abi,\"aGR\",%progbits,mfoc_ref_"
 #define mfoc_openloop_SetSpeed MFOC_ABI_ENTRY(mfoc_openloop_SetSpeed)
 #define mfoc_openloop_Step MFOC_ABI_ENTRY(mfoc_openloop_Step)
 #define mfoc_sensorless_start_Init MFOC_ABI_ENTRY(mfoc_sensorless_start_Init)
+#define mfoc_sensorless_start_Prepare MFOC_ABI_ENTRY(mfoc_sensorless_start_Prepare)
 #define mfoc_sensorless_start_Start \
     MFOC_ABI_ENTRY(mfoc_sensorless_start_Start)
 #define mfoc_sensorless_start_Step MFOC_ABI_ENTRY(mfoc_sensorless_start_Step)
