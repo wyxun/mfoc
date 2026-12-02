@@ -8,12 +8,20 @@
 #include "mfoc_transform.h"
 #include <stddef.h>
 
-#define BLOCK_COUNT(ms) ((ms) * MFOC_IDENTIFICATION_SAMPLE_HZ /                 \
+#define BLOCK_COUNT(ms) ((uint64_t)(ms) * MFOC_IDENTIFICATION_SAMPLE_HZ /       \
     (1000U * MFOC_ROTATION_BLOCK))
-#define RAMP_BLOCKS BLOCK_COUNT(1000U)
-#define SETTLE_BLOCKS BLOCK_COUNT(100U)
-#define FLUX_BLOCKS BLOCK_COUNT(120U)
-#define MAX_RUN_BLOCKS BLOCK_COUNT(5000U)
+#define RAMP_BLOCKS BLOCK_COUNT(MFOC_IDENTIFICATION_ROTATION_RAMP_MS)
+#define SETTLE_BLOCKS BLOCK_COUNT(MFOC_IDENTIFICATION_ROTATION_SETTLE_MS)
+#define FLUX_BLOCKS BLOCK_COUNT(MFOC_IDENTIFICATION_ROTATION_FLUX_MS)
+#define MAX_RUN_BLOCKS BLOCK_COUNT(MFOC_IDENTIFICATION_ROTATION_TIMEOUT_MS)
+_Static_assert(!MFOC_ROTATION_RATE_SUPPORTED ||
+    (RAMP_BLOCKS > 0 && SETTLE_BLOCKS > 0 && FLUX_BLOCKS > 0 &&
+    RAMP_BLOCKS + SETTLE_BLOCKS + FLUX_BLOCKS < MAX_RUN_BLOCKS &&
+    MAX_RUN_BLOCKS <= UINT32_MAX), "Invalid identification rotation windows");
+_Static_assert(MFOC_IDENTIFICATION_ROTATION_DRIVE_DIV > 0 &&
+    MFOC_IDENTIFICATION_ROTATION_SPEED_ERROR_DIV > 0 &&
+    MFOC_IDENTIFICATION_ROTATION_SPEED_STABILITY_DIV > 0,
+    "Identification rotation divisors must be positive");
 #define BAM_STEP_BASE (UINT64_C(4294967296) * MFOC_IDENTIFICATION_SPEED_BASE_HZ  \
     / MFOC_IDENTIFICATION_SAMPLE_HZ)
 #define BLOCK_SPEED_GAIN MFOC_SCALAR((float)MFOC_IDENTIFICATION_SAMPLE_HZ /     \
@@ -43,9 +51,12 @@ void mfoc_identification_rotation_Init(mfoc_identification_rotation_t *s,
     *s = (mfoc_identification_rotation_t){0};
     s->current_max = current_max;
     s->speed_max = speed_max;
-    s->target_speed = mfoc_mul_wide(s->speed_max, MFOC_SCALAR(0.58f));
+    const mfoc_scalar_t target_speed = mfoc_mul_wide(s->speed_max,
+        MFOC_SCALAR(MFOC_IDENTIFICATION_ROTATION_TARGET_RATIO));
+    if (!(target_speed > MFOC_ZERO && target_speed <= s->speed_max)) { return; }
+    s->target_speed = target_speed;
     s->ramp_increment = _rotation_StepFromSpeed(s->target_speed) / RAMP_BLOCKS;
-    s->i_ref.qD = s->current_max / 2;
+    s->i_ref.qD = s->current_max / MFOC_IDENTIFICATION_ROTATION_DRIVE_DIV;
 }
 
 /** @brief Integrate extended EMF from preceding voltages and current endpoints.
@@ -77,7 +88,8 @@ static bool _rotation_Observe(mfoc_rotation_observer_t *o,
     o->sum_u = (mfoc_ab_t){0};
     o->start_i = *i;
     o->count = 0U;
-    if (mfoc_abs(e.qAlpha) + mfoc_abs(e.qBeta) < MFOC_SCALAR(0.002f) * n) {
+    if (mfoc_abs(e.qAlpha) + mfoc_abs(e.qBeta) <
+        MFOC_SCALAR(MFOC_IDENTIFICATION_ROTATION_EMF_MIN_PU) * n) {
         o->angle_valid = false;
         return false;
     }
@@ -108,18 +120,23 @@ static bool _rotation_Steady(const mfoc_identification_rotation_t *s,
     const mfoc_angle_t midpoint = {s->drive_angle.wBam32 -
         s->drive_step * MFOC_ROTATION_BLOCK / 2U};
     return s->elapsed_blocks >= RAMP_BLOCKS &&
-        mfoc_abs(mfoc_angle_diff(m->angle, midpoint)) < MFOC_SCALAR(0.08f) &&
-        mfoc_abs(m->speed - s->target_speed) <= s->target_speed / 8 &&
-        mfoc_abs(m->speed - s->previous_speed) <= s->target_speed / 16 &&
+        mfoc_abs(mfoc_angle_diff(m->angle, midpoint)) <
+            MFOC_SCALAR(MFOC_IDENTIFICATION_ROTATION_ANGLE_ERROR_PU) &&
+        mfoc_abs(m->speed - s->target_speed) <=
+            s->target_speed / MFOC_IDENTIFICATION_ROTATION_SPEED_ERROR_DIV &&
+        mfoc_abs(m->speed - s->previous_speed) <=
+            s->target_speed / MFOC_IDENTIFICATION_ROTATION_SPEED_STABILITY_DIV &&
         m->current.qD >= s->i_ref.qD / 2 &&
-        mfoc_abs(m->current.qD - s->previous_current.qD) < MFOC_SCALAR(0.002f) &&
-        mfoc_abs(m->current.qQ - s->previous_current.qQ) < MFOC_SCALAR(0.002f);
+        mfoc_abs(m->current.qD - s->previous_current.qD) <
+            MFOC_SCALAR(MFOC_IDENTIFICATION_ROTATION_CURRENT_STABILITY_PU) &&
+        mfoc_abs(m->current.qQ - s->previous_current.qQ) <
+            MFOC_SCALAR(MFOC_IDENTIFICATION_ROTATION_CURRENT_STABILITY_PU);
 }
 
 /** @brief Evaluate one integrated block and select the next excitation.
  * @param s Rotating state. @param stage Selected experiment. @param model Known
- * motor constants. @param i Current endpoint. @return Stage progress. */
-static mfoc_fsm_rt_t _rotation_Block(mfoc_identification_rotation_t *s,
+ * motor constants. @param i Current endpoint. @return Capture status. */
+static int _rotation_Block(mfoc_identification_rotation_t *s,
     mfoc_rotation_stage_t stage, const mfoc_motor_params_t *model,
     const mfoc_ab_t *i)
 {
@@ -127,8 +144,15 @@ static mfoc_fsm_rt_t _rotation_Block(mfoc_identification_rotation_t *s,
     const bool observed = _rotation_Observe(&s->observer, model, i,
         stage == MFOC_ROTATION_FLUX, &m);
     ++s->elapsed_blocks;
-    if (s->elapsed_blocks >= MAX_RUN_BLOCKS) { return MFOC_FSM_FAILED; }
-    if (observed && mfoc_abs(m.speed) > s->speed_max) { return MFOC_FSM_FAILED; }
+    if (s->elapsed_blocks >= MAX_RUN_BLOCKS) {
+        return stage != MFOC_ROTATION_SPINUP ?
+            MFOC_IDENTIFICATION_FAIL_TIMEOUT : observed ?
+            MFOC_IDENTIFICATION_FAIL_NOT_STEADY :
+            MFOC_IDENTIFICATION_FAIL_LOW_EMF;
+    }
+    if (observed && mfoc_abs(m.speed) > s->speed_max) {
+        return MFOC_IDENTIFICATION_FAIL_OVERSPEED;
+    }
     if (stage == MFOC_ROTATION_SPINUP) {
         if (s->elapsed_blocks <= RAMP_BLOCKS) {
             s->drive_step += s->ramp_increment;
@@ -136,7 +160,8 @@ static mfoc_fsm_rt_t _rotation_Block(mfoc_identification_rotation_t *s,
     }
     if (!observed) {
         s->stable_blocks = 0U;
-        return stage == MFOC_ROTATION_SPINUP ? MFOC_FSM_ONGOING : MFOC_FSM_FAILED;
+        return stage == MFOC_ROTATION_SPINUP ?
+            MFOC_IDENTIFICATION_CAPTURE_ONGOING : MFOC_IDENTIFICATION_FAIL_LOW_EMF;
     }
     const bool steady = stage != MFOC_ROTATION_INERTIA && _rotation_Steady(s, &m);
     s->previous_speed = m.speed;
@@ -144,19 +169,19 @@ static mfoc_fsm_rt_t _rotation_Block(mfoc_identification_rotation_t *s,
     if (stage == MFOC_ROTATION_SPINUP) {
         s->stable_blocks = steady ? s->stable_blocks + 1U : 0U;
         return s->stable_blocks >= SETTLE_BLOCKS ?
-            MFOC_FSM_COMPLETE : MFOC_FSM_ONGOING;
+            MFOC_IDENTIFICATION_FAIL_NONE : MFOC_IDENTIFICATION_CAPTURE_ONGOING;
     }
     if (stage == MFOC_ROTATION_FLUX) {
-        if (!steady) { return MFOC_FSM_FAILED; }
+        if (!steady) { return MFOC_IDENTIFICATION_FAIL_NOT_STEADY; }
         s->flux.sum_speed += m.speed;
         s->flux.sum_emf += m.emf;
         s->flux.sum_speed_id += mfoc_mul_wide(m.speed, m.current.qD);
         ++s->flux.count;
         return s->flux.count >= FLUX_BLOCKS ?
-            MFOC_FSM_COMPLETE : MFOC_FSM_ONGOING;
+            MFOC_IDENTIFICATION_FAIL_NONE : MFOC_IDENTIFICATION_CAPTURE_ONGOING;
     }
     if (stage != MFOC_ROTATION_INERTIA || m.speed < s->speed_max / 4) {
-        return MFOC_FSM_FAILED;
+        return MFOC_IDENTIFICATION_FAIL_UNOBSERVABLE;
     }
     /* Inertia excitation follows the measured rotor. Advance the midpoint
      * phase to k before Core applies this block's virtual dq command. */
@@ -170,29 +195,31 @@ static mfoc_fsm_rt_t _rotation_Block(mfoc_identification_rotation_t *s,
             s->current_max);
         s->i_ref.qQ = mfoc_sat((s->target_speed - m.speed) / 2,
             -s->current_max / 16, s->current_max / 16);
-        return MFOC_FSM_ONGOING;
+        return MFOC_IDENTIFICATION_CAPTURE_ONGOING;
     }
     const mfoc_scalar_t active_flux = model->flux +
         mfoc_mul_wide(model->ld - model->lq, m.current.qD);
-    return mfoc_identification_inertia_Block(s, m.speed,
+    const mfoc_fsm_rt_t status = mfoc_identification_inertia_Block(s, m.speed,
         mfoc_mul_wide(active_flux, m.current.qQ));
+    return status == MFOC_FSM_ONGOING ? MFOC_IDENTIFICATION_CAPTURE_ONGOING :
+        status == MFOC_FSM_COMPLETE ? MFOC_IDENTIFICATION_FAIL_NONE :
+        MFOC_IDENTIFICATION_FAIL_TIMEOUT;
 }
 
-mfoc_fsm_rt_t mfoc_identification_rotation_Step(mfoc_identification_rotation_t *s,
+int mfoc_identification_rotation_Sample(mfoc_identification_rotation_t *s,
     mfoc_rotation_stage_t stage, const mfoc_motor_params_t *model,
     const mfoc_ab_t *current, const mfoc_ab_t *previous_voltage)
 {
     mfoc_rotation_observer_t *o = &s->observer;
     /* SampleStage has already bounded |alpha| + |beta| and checked i[k]. */
-    mfoc_fsm_rt_t status = MFOC_FSM_ONGOING;
     s->drive_angle.wBam32 += s->drive_step;
     if (!o->baseline) {
         o->start_i = *current;
         o->baseline = true;
     } else if (previous_voltage == NULL ||
-        mfoc_abs(previous_voltage->qAlpha) > MFOC_SCALAR(8.0f) ||
-        mfoc_abs(previous_voltage->qBeta) > MFOC_SCALAR(8.0f)) {
-        return MFOC_FSM_FAILED;
+        !(mfoc_abs(previous_voltage->qAlpha) <= MFOC_SCALAR(8.0f)) ||
+        !(mfoc_abs(previous_voltage->qBeta) <= MFOC_SCALAR(8.0f))) {
+        return MFOC_IDENTIFICATION_FAIL_UNOBSERVABLE;
     } else {
         o->sum_i.qAlpha += current->qAlpha;
         o->sum_i.qBeta += current->qBeta;
@@ -200,28 +227,46 @@ mfoc_fsm_rt_t mfoc_identification_rotation_Step(mfoc_identification_rotation_t *
         o->sum_u.qBeta += previous_voltage->qBeta;
         ++o->count;
         if (o->count == MFOC_ROTATION_BLOCK) {
-            status = _rotation_Block(s, stage, model, current);
+            return _rotation_Block(s, stage, model, current);
         }
     }
-    return status;
+    return MFOC_IDENTIFICATION_CAPTURE_ONGOING;
+}
+
+mfoc_fsm_rt_t mfoc_identification_rotation_Step(mfoc_identification_rotation_t *s,
+    mfoc_rotation_stage_t stage, const mfoc_motor_params_t *model,
+    const mfoc_ab_t *current, const mfoc_ab_t *previous_voltage)
+{
+    return mfoc_identification_LeafProgress(mfoc_identification_rotation_Sample(
+        s, stage, model, current, previous_voltage));
+}
+
+mfoc_identification_fail_reason_t mfoc_identification_rotation_FinishReason(
+    const mfoc_identification_rotation_t *s, mfoc_rotation_stage_t stage,
+    const mfoc_motor_params_t *model, mfoc_scalar_t *result)
+{
+    if (stage == MFOC_ROTATION_INERTIA) {
+        return mfoc_identification_inertia_FinishReason(&s->inertia, result);
+    }
+    if (stage != MFOC_ROTATION_FLUX || s->flux.count != FLUX_BLOCKS ||
+        s->flux.sum_speed <= MFOC_ZERO) {
+        return MFOC_IDENTIFICATION_FAIL_UNOBSERVABLE;
+    }
+    const mfoc_scalar_t residual = s->flux.sum_emf - mfoc_mul_wide(
+        model->ld - model->lq, s->flux.sum_speed_id);
+    mfoc_scalar_t flux = MFOC_ZERO;
+    if (mfoc_div_checked(residual, s->flux.sum_speed, &flux) != MFOC_RESULT_OK ||
+        flux <= MFOC_ZERO || flux > MFOC_SCALAR(MFOC_MOTOR_FLUX_MAX_PU)) {
+        return MFOC_IDENTIFICATION_FAIL_OUT_OF_RANGE;
+    }
+    *result = flux;
+    return MFOC_IDENTIFICATION_FAIL_NONE;
 }
 
 mfoc_fsm_rt_t mfoc_identification_rotation_Finish(
     const mfoc_identification_rotation_t *s, mfoc_rotation_stage_t stage,
     const mfoc_motor_params_t *model, mfoc_scalar_t *result)
 {
-    if (stage == MFOC_ROTATION_INERTIA) {
-        return mfoc_identification_inertia_Finish(&s->inertia, result);
-    }
-    if (stage != MFOC_ROTATION_FLUX || s->flux.count != FLUX_BLOCKS ||
-        s->flux.sum_speed <= MFOC_ZERO) { return MFOC_FSM_FAILED; }
-    const mfoc_scalar_t residual = s->flux.sum_emf - mfoc_mul_wide(
-        model->ld - model->lq, s->flux.sum_speed_id);
-    mfoc_scalar_t flux = MFOC_ZERO;
-    if (mfoc_div_checked(residual, s->flux.sum_speed, &flux) != MFOC_RESULT_OK ||
-        flux <= MFOC_ZERO || flux > MFOC_SCALAR(MFOC_MOTOR_FLUX_MAX_PU)) {
-        return MFOC_FSM_FAILED;
-    }
-    *result = flux;
-    return MFOC_FSM_COMPLETE;
+    return mfoc_identification_LeafProgress(
+        mfoc_identification_rotation_FinishReason(s, stage, model, result));
 }

@@ -120,6 +120,11 @@ static void rejected_results(void)
     assert(mfoc_identification_inductance_Finish(&state,
         MFOC_ONE, &result) == MFOC_FSM_FAILED);
     state.i_last = MFOC_SCALAR(0.01f);
+#if defined(MFOC_NUMERIC_FLOAT)
+    state.sum_u = NAN;
+    assert(mfoc_identification_inductance_Finish(&state,
+        MFOC_ZERO, &result) == MFOC_FSM_FAILED && result == sentinel);
+#endif
     state.sum_u = -MFOC_ONE;
     assert(mfoc_identification_inductance_Finish(&state,
         MFOC_ZERO, &result) == MFOC_FSM_FAILED);
@@ -132,6 +137,13 @@ static void rejected_results(void)
 /** @brief Run standalone capture and foreground result tests. @return Zero. */
 int main(void)
 {
+#if defined(MFOC_TEST_IDENT_ZERO_DELTA)
+    const mfoc_identification_inductance_t no_response = {
+        .count = MFOC_IDENTIFICATION_L_SAMPLES + 1U, .sum_u = MFOC_ONE};
+    mfoc_scalar_t unused = MFOC_ONE;
+    return mfoc_identification_inductance_Finish(&no_response,
+        MFOC_ZERO, &unused) != MFOC_FSM_FAILED;
+#endif
     mfoc_scalar_t dt = MFOC_ZERO;
     assert(mfoc_identification_inductance_InitTiming(
         &dt, MFOC_IDENTIFICATION_SAMPLE_HZ,

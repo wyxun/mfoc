@@ -37,6 +37,9 @@ static mfoc_fsm_rt_t experiment(float resistance, unsigned fault)
         if (fault == 4U) { current.qAlpha = -mfoc_abs(current.qAlpha); }
         if (fault == 5U) { current.qAlpha = MFOC_SCALAR(0.001f); }
         if (fault == 6U) { current.qAlpha = MFOC_SCALAR(0.015f); }
+#if defined(MFOC_NUMERIC_FLOAT)
+        if (fault == 7U) { voltage.qAlpha = NAN; }
+#endif
         progress = mfoc_identification_rs_Step(&state, &current, &voltage);
         if (progress != MFOC_FSM_ONGOING) { break; }
         modulation = state.level == MFOC_IDENTIFICATION_RS_LOW ?
@@ -220,6 +223,16 @@ static void capture_rs(mfoc_identification_t *id, float plant_rs)
  * @return Zero after all assertions pass. */
 int main(void)
 {
+#if defined(MFOC_TEST_IDENT_ZERO_DELTA)
+    return experiment(1.2f, 6U) != MFOC_FSM_FAILED;
+#endif
+#if defined(MFOC_NUMERIC_FLOAT)
+    assert(experiment(1.2f, 7U) == MFOC_FSM_FAILED);
+    mfoc_identification_t nan_bus = {0};
+    const mfoc_motor_params_t unused = {0};
+    assert(mfoc_identification_Start(&nan_bus, &unused,
+        MFOC_IDENTIFICATION_RESISTANCE, NAN) == MFOC_RESULT_INVALID_ARGUMENT);
+#endif
     assert(experiment(1.1666667f, 0U) == MFOC_FSM_COMPLETE);
     assert(experiment(2.0f, 0U) == MFOC_FSM_COMPLETE);
     for (unsigned fault = 1U; fault <= 6U; ++fault) {

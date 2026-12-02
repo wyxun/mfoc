@@ -63,8 +63,10 @@ typedef struct {
 #endif
 } mfoc_identification_input_t;
 
-/* The electrical experiment uses eight pairs of opposite half-waves. */
+/* Use complete pairs of opposite half-waves to cancel constant offsets. */
+#ifndef MFOC_IDENTIFICATION_L_SERIES_HALVES
 #define MFOC_IDENTIFICATION_L_SERIES_HALVES 16U
+#endif
 #define MFOC_IDENTIFICATION_L_SERIES_INTERVALS \
     (MFOC_IDENTIFICATION_L_SERIES_HALVES * MFOC_IDENTIFICATION_L_SAMPLES)
 
@@ -100,6 +102,8 @@ typedef struct {
     volatile mfoc_identification_stage_t stage;
     volatile bool stage_done; /* ISR publishes completion after sample writes. */
     bool timing_mismatch; /* Configured Motor uses another timing profile. */
+    volatile uint8_t fail_reason;
+    volatile uint8_t fail_stage;
     mfoc_pt_t run_pt;          /* Foreground continuation across polls. */
     mfoc_tick_t stage_started; /* Foreground Port timestamp. */
     mfoc_tick_t stage_ticks;   /* Stage timeout in Port ticks. */
@@ -140,6 +144,12 @@ mfoc_fsm_rt_t mfoc_identification_Run(
  * @param id Instance. @return Current state. */
 mfoc_identification_state_t mfoc_identification_GetStatus(
     const mfoc_identification_t *id);
+
+/** @brief Read the first terminal failure and its optional stage.
+ * @return NONE before a failure or for a NULL instance. Stop preserves it;
+ * the next accepted start clears it. The optional stage is NONE in that case. */
+mfoc_identification_fail_reason_t mfoc_identification_GetFailReason(
+    const mfoc_identification_t *id, mfoc_identification_stage_t *stage);
 
 /** @brief Copy only a successfully completed model result.
  * @param id Instance. @param model Destination; unchanged unless DONE.

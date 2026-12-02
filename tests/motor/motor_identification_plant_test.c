@@ -58,6 +58,7 @@ typedef struct {
     shaft_t shaft;
     double peak_current_pu;
     double peak_speed_e;
+    double coulomb;
 } plant_t;
 
 typedef struct {
@@ -90,13 +91,16 @@ static state_t derivative(const state_t *s, volts_t v, const plant_t *p)
     const double omega_e = POLE_PAIRS * s->omega_m;
     const double torque = 1.5 * POLE_PAIRS *
         (m->psi + (m->ld - m->lq) * s->id_a) * s->iq_a;
+    const double drag = s->omega_m == 0.0 ?
+        fmin(p->coulomb, fmax(-p->coulomb, torque)) :
+        copysign(p->coulomb, s->omega_m);
     return (state_t){
         .id_a = (vd - m->rs * s->id_a + omega_e * m->lq * s->iq_a) / m->ld,
         .iq_a = (vq - m->rs * s->iq_a -
                  omega_e * (m->ld * s->id_a + m->psi)) / m->lq,
         .angle_e = omega_e,
         .omega_m = p->shaft == SHAFT_FREE ?
-            (torque - friction * s->omega_m) / m->inertia : 0.0,
+            (torque - friction * s->omega_m - drag) / m->inertia : 0.0,
     };
 }
 
@@ -273,9 +277,13 @@ static mfoc_result_t run(session_t *s, mfoc_identification_operation_t op,
     printf("%s Rs=%.2f ohm theta0=%.2f rad omega_e0=%.1f rad/s\n",
         names[op], plant->motor->rs, plant->state.angle_e,
         plant->state.omega_m * POLE_PAIRS);
+#if defined(MFOC_TEST_IDENT_LOW_RS)
+    assert(mfoc_motor_StartIdentification(motor, op) == MFOC_RESULT_OK);
+#else
     assert(mfoc_identification_Start(&motor->identification, &s->model, op,
         motor_port_fake.bus) == MFOC_RESULT_OK);
     assert(mfoc_motor_Start(motor) == MFOC_RESULT_OK);
+#endif
     assert(mfoc_motor_Run(motor) == MFOC_RESULT_OK);
     mfoc_result_t rc = MFOC_RESULT_OK;
     unsigned n = 0U;
@@ -436,6 +444,75 @@ static void measure_chain(plant_t locked, plant_t free_rotor)
         mfoc_to_float(s.model.inertia) * JB_KGM2);
 }
 
+#if defined(MFOC_TEST_SENSORLESS_PLANT)
+/* The observer sees phase currents and its own submitted voltage. The shaft
+ * state is read here only to score the speed after handover and deceleration. */
+static void sensorless_tracking(int direction)
+{
+    const physical_motor_t *p = &stock_2804;
+    plant_t plant = {.motor = p, .shaft = SHAFT_FREE,
+                     .state = {.angle_e = 0.25}};
+    const mfoc_pi_params_t current = {pu(.47281), pu(.070097),
+        pu(-.55), pu(.55), pu(-.5), pu(.5)};
+    const unsigned fs = MFOC_MOTOR_RUN_FREQ_HZ;
+    const mfoc_motor_cfg_t cfg = {
+        .current_base_milliamp = MFOC_MOTOR_BASE_CURRENT_MILLIAMP,
+        .voltage_base_millivolt = MFOC_MOTOR_BASE_VOLTAGE_MILLIVOLT,
+        .electrical_speed_base_hz = pu(MFOC_MOTOR_BASE_ELECTRICAL_HZ),
+        .params = {POLE_PAIRS, pu(p->rs / RB_OHM), pu(p->ld / LB_H),
+            pu(p->lq / LB_H), pu(p->psi / PSIB_WB), pu(p->inertia / JB_KGM2)},
+        .limits = {.i_max = pu(.2), .speed_max = pu(.75)},
+        .core = {current, current, pu(VDC_V / VB_V)},
+        .speed = {pu(.64893), pu(.0101934), pu(-.1), pu(.1), pu(-.1), pu(.1)},
+        .speed_divider = 20U,
+        .openloop = {.sample_hz = fs, .accel = pu(.2)},
+        .align_time_ms = 200U,
+        .sensorless = {.handover_min_speed_pu = pu(.3),
+            .run_min_speed_pu = pu(.1), .blend_turns_per_sec = pu(.25)},
+        .feedback.smo = {.sample_hz = fs, .cutoff_rad_s = 4000U,
+            .h = pu(5.0 / VB_V), .boundary = pu(.1), .i_limit = MFOC_ONE},
+        .feedback.flux = {.sample_hz = fs, .gain = pu(.1),
+            .pll_kp = pu(.5), .pll_ki = pu(100)},
+    };
+    mfoc_motor_t motor;
+    motor_port_fake = (motor_port_fake_t){0};
+    assert(mfoc_motor_Init(&motor, &cfg) == MFOC_RESULT_OK);
+    assert(mfoc_motor_SensorlessStart(&motor, direction * pu(.3), pu(.05))
+           == MFOC_RESULT_OK);
+    unsigned takeover = 0U;
+    double worst_error = 0.0;
+    mfoc_uvw_t active = motor_port_fake.duty;
+    for (unsigned n = 1U; n < 8U * fs; ++n) {
+#if !MFOC_PWM_PRELOAD_DELAY
+        active = motor_port_fake.duty;
+#endif
+        plant_interval(&plant, active, motor_port_fake.bus);
+        active = motor_port_fake.duty;
+        motor_port_fake.time_ms = (uint64_t)n * 1000U / fs;
+        assert(mfoc_motor_Run(&motor) == MFOC_RESULT_OK);
+        assert(mfoc_motor_Step(&motor) == MFOC_RESULT_OK);
+        const double speed = direction * plant.state.omega_m * POLE_PAIRS /
+                             WB_RAD_S;
+        if (!takeover && motor.sensorless_start.state == MFOC_SENSORLESS_START_NONE) {
+            takeover = n;
+            assert(fabs(speed - .30) < .03);
+            assert(mfoc_motor_SetSpeed(&motor, direction * pu(.1)) ==
+                   MFOC_RESULT_OK);
+        } else if (takeover && n >= takeover + fs) {
+            worst_error = fmax(worst_error, fabs(speed - .10));
+            if (n == takeover + 2U * fs) {
+                printf("M-2 dir=%d takeover=%u post-settle error=%.6f PU\n",
+                       direction, takeover, worst_error);
+                assert(worst_error < .005);
+                assert(mfoc_motor_Stop(&motor) == MFOC_RESULT_OK);
+                return;
+            }
+        }
+    }
+    assert(0 && "sensorless tracking interval incomplete");
+}
+#endif
+
 /** @brief Exercise the four public operations and rejected rotor conditions.
  * @return Zero after successful verification. */
 int main(void)
@@ -444,10 +521,37 @@ int main(void)
         (unsigned long)MFOC_MOTOR_BASE_VOLTAGE_MILLIVOLT,
         (unsigned long)MFOC_IDENTIFICATION_SPEED_BASE_HZ);
     check_locked_windings();
+#if defined(MFOC_TEST_SENSORLESS_PLANT)
+    sensorless_tracking(1);
+    sensorless_tracking(-1);
+    return 0;
+#endif
+#if defined(MFOC_TEST_IDENT_LOW_RS)
+    const physical_motor_t low_rs = {
+        0.02 * RB_OHM, 0.00080, 0.00102, 0.0039, 4.7e-6};
+    const plant_t low_rs_locked = {.motor = &low_rs, .shaft = SHAFT_LOCKED};
+    const plant_t low_rs_free = {.motor = &low_rs, .shaft = SHAFT_FREE,
+        .state = {.angle_e = 0.55}};
+    session_t low = {.model = seed_model(MFOC_IDENTIFICATION_ELECTRICAL,
+                                         &low_rs)};
+    init(&low);
+    measure(&low, MFOC_IDENTIFICATION_ELECTRICAL, low_rs_locked);
+    assert(mfoc_motor_ApplyModel(&low.motor, &low.model) == MFOC_RESULT_OK);
+    assert(low.motor.params.rs == low.model.rs);
+    measure(&low, MFOC_IDENTIFICATION_FLUX, low_rs_free);
+    return 0;
+#endif
     const plant_t stock = {.motor = &stock_2804, .shaft = SHAFT_LOCKED};
     const plant_t locked = {.motor = &salient, .shaft = SHAFT_LOCKED};
     const plant_t free_rotor = {.motor = &salient, .shaft = SHAFT_FREE,
         .state = {.angle_e = 0.55}};
+#if defined(MFOC_TEST_IDENT_COULOMB)
+    plant_t drag = free_rotor;
+    drag.coulomb = 0.00065; /* N m; default excitation cannot reach the band. */
+    experiment(MFOC_IDENTIFICATION_INERTIA, drag, 0.0,
+               MFOC_TEST_IDENT_COULOMB != 0);
+    return 0;
+#endif
     plant_t moving = free_rotor;
     experiment(MFOC_IDENTIFICATION_ELECTRICAL, stock, 0.0, true);
     experiment(MFOC_IDENTIFICATION_RESISTANCE, locked, 0.0, true);

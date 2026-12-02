@@ -27,13 +27,15 @@ typedef struct {
     mfoc_openloop_mode_t mode;
     int32_t delta;      /* Current electrical BAM32 ticks per sample. */
     int32_t target;     /* Requested electrical BAM32 ticks per sample. */
-    int32_t delta_step; /* Positive BAM32 increment change per sample. */
+    int32_t delta_step; /* Whole BAM32 part of the configured slew. */
     int32_t gain;       /* BAM32 increment at one PU electrical speed. */
+    uint16_t delta_step_frac; /* Q16 fraction of the configured slew. */
+    uint16_t delta_frac;      /* Q16 fraction of the signed velocity. */
 } mfoc_openloop_t;
 
 /** @brief Precompute phase increments; failure preserves the instance.
  * @param loop Instance. @param cfg Positive finite settings.
- * @return Configuration status; sub-tick slew is OUT_OF_RANGE. */
+ * @return Configuration status; slew below Q16 resolution is OUT_OF_RANGE. */
 mfoc_result_t mfoc_openloop_Init(mfoc_openloop_t *loop,
     const mfoc_openloop_cfg_t *cfg);
 

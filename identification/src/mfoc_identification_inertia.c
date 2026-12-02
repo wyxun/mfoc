@@ -9,6 +9,8 @@
 enum { SEEK_TOP, SEEK_DOWN, CAPTURE_DOWN, SEEK_BOTTOM, SEEK_UP, CAPTURE_UP,
        CAPTURE_DONE };
 enum { BRAKING, ACCELERATING, MAX_BLOCKS = 512U };
+_Static_assert(MFOC_IDENTIFICATION_INERTIA_LOW_DIV > 0,
+    "Identification inertia divisor must be positive");
 
 /** @brief Integrate midpoint torque over intervals between speed estimates.
  * @param s Capture. @param leg Braking or accelerating. @return Window fits. */
@@ -24,11 +26,13 @@ mfoc_fsm_rt_t mfoc_identification_inertia_Block(mfoc_identification_rotation_t *
     mfoc_scalar_t speed, mfoc_scalar_t torque)
 {
     mfoc_rotation_inertia_t *w = &s->inertia;
-    const mfoc_scalar_t high = mfoc_mul_wide(s->speed_max, MFOC_SCALAR(0.66f));
-    const mfoc_scalar_t low = s->speed_max / 2;
+    const mfoc_scalar_t high = mfoc_mul_wide(s->speed_max,
+        MFOC_SCALAR(MFOC_IDENTIFICATION_INERTIA_HIGH_RATIO));
+    const mfoc_scalar_t low = s->speed_max / MFOC_IDENTIFICATION_INERTIA_LOW_DIV;
     const mfoc_scalar_t margin = s->speed_max / 16;
-    const mfoc_scalar_t excitation = mfoc_sat(s->current_max / 16,
-        MFOC_ZERO, MFOC_SCALAR(0.006f));
+    const mfoc_scalar_t cap = MFOC_SCALAR(MFOC_IDENTIFICATION_INERTIA_CURRENT_MAX);
+    if (!(cap > MFOC_ZERO)) { return MFOC_FSM_FAILED; }
+    const mfoc_scalar_t excitation = mfoc_sat(s->current_max / 16, MFOC_ZERO, cap);
     /* The electrical model supplies torque at this block's midpoint. Speed
      * from consecutive EMF angles belongs half a block earlier. The previous
      * midpoint torque thus covers the interval ending at this speed sample. */
@@ -74,14 +78,16 @@ mfoc_fsm_rt_t mfoc_identification_inertia_Block(mfoc_identification_rotation_t *
     return MFOC_FSM_ONGOING;
 }
 
-mfoc_fsm_rt_t mfoc_identification_inertia_Finish(
+mfoc_identification_fail_reason_t mfoc_identification_inertia_FinishReason(
     const mfoc_rotation_inertia_t *w, mfoc_scalar_t *result)
 {
     const uint32_t up = w->blocks[ACCELERATING], down = w->blocks[BRAKING];
     if (w->phase != CAPTURE_DONE || up < 3U || down < 3U ||
         up > MAX_BLOCKS || down > MAX_BLOCKS ||
         w->delta_speed[ACCELERATING] <= MFOC_ZERO ||
-        w->delta_speed[BRAKING] >= MFOC_ZERO) { return MFOC_FSM_FAILED; }
+        w->delta_speed[BRAKING] >= MFOC_ZERO) {
+        return MFOC_IDENTIFICATION_FAIL_UNOBSERVABLE;
+    }
     /* Subtract the mean torque equations for two traversals of the same
      * positive speed band. A constant drag cancels even for unequal times. */
 #if defined(MFOC_NUMERIC_FIXED)
@@ -90,7 +96,7 @@ mfoc_fsm_rt_t mfoc_identification_inertia_Finish(
     const int64_t delta = (int64_t)w->delta_speed[ACCELERATING] * down -
         (int64_t)w->delta_speed[BRAKING] * up;
     if (impulse <= 0 || impulse > INT64_MAX / MFOC_ROTATION_BLOCK_DT) {
-        return MFOC_FSM_FAILED;
+        return MFOC_IDENTIFICATION_FAIL_OUT_OF_RANGE;
     }
     const int64_t value = impulse * MFOC_ROTATION_BLOCK_DT / delta;
 #else
@@ -100,9 +106,16 @@ mfoc_fsm_rt_t mfoc_identification_inertia_Finish(
         w->delta_speed[BRAKING] * (float)up;
     const float value = impulse * MFOC_ROTATION_BLOCK_DT / delta;
 #endif
-    if (value <= MFOC_ZERO || value > MFOC_SCALAR(MFOC_MOTOR_INERTIA_MAX_PU)) {
-        return MFOC_FSM_FAILED;
+    if (!(value > MFOC_ZERO && value <= MFOC_SCALAR(MFOC_MOTOR_INERTIA_MAX_PU))) {
+        return MFOC_IDENTIFICATION_FAIL_OUT_OF_RANGE;
     }
     *result = (mfoc_scalar_t)value;
-    return MFOC_FSM_COMPLETE;
+    return MFOC_IDENTIFICATION_FAIL_NONE;
+}
+
+mfoc_fsm_rt_t mfoc_identification_inertia_Finish(
+    const mfoc_rotation_inertia_t *w, mfoc_scalar_t *result)
+{
+    return mfoc_identification_LeafProgress(
+        mfoc_identification_inertia_FinishReason(w, result));
 }

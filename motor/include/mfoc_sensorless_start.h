@@ -46,6 +46,12 @@ typedef struct {
     mfoc_scalar_t iq_bias;    /* Slow current amplitude, before damping. */
     mfoc_scalar_t iq_max;     /* Current requested at SensorlessStart. */
     bool captured;           /* Observer angle owns the current reference. */
+    mfoc_scalar_t handover_min_speed_pu;
+    mfoc_scalar_t run_min_speed_pu;
+    mfoc_scalar_t speed_window_ratio;
+    mfoc_scalar_t capture_turns;
+    mfoc_scalar_t iq_speed_gain;
+    mfoc_scalar_t iq_min_pu;
 } mfoc_sensorless_start_t;
 
 /** @brief Per-step feedback and Motor startup context. */

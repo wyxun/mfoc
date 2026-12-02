@@ -180,6 +180,7 @@ mfoc_result_t mfoc_port_pwm_start(const mfoc_uvw_t *initial_duty)
 {
     mfoc_result_t rc = mfoc_port_pwm(initial_duty);
     if (rc != MFOC_RESULT_OK) { return rc; }
+    motor_port_fake.time_ms += motor_port_fake.enable_delay_ticks;
     ++motor_port_fake.enables;
     /* A failed enable may still require shutdown. */
     motor_port_fake.enabled = true;

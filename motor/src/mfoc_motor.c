@@ -62,6 +62,13 @@ mfoc_result_t mfoc_motor_Init(mfoc_motor_t *motor,
         cfg->electrical_speed_base_hz <= MFOC_ZERO) {
         return MFOC_RESULT_OUT_OF_RANGE;
     }
+#if MFOC_MOTOR_SW_OVERCURRENT_ENABLE
+    const mfoc_scalar_t i_fault = cfg->limits.i_fault;
+    if (!mfoc_scalar_is_finite(i_fault) || i_fault < MFOC_ZERO ||
+        (i_fault != MFOC_ZERO && i_fault < cfg->limits.i_max)) {
+        return MFOC_RESULT_OUT_OF_RANGE;
+    }
+#endif
     if (cfg->params.pole_pairs == 0U) { return MFOC_RESULT_INVALID_ARGUMENT; }
 #if MFOC_FEEDBACK_ENABLE_HFI
     /* HFI retains its validated compile-time speed conversion. */
@@ -113,6 +120,10 @@ mfoc_result_t mfoc_motor_Init(mfoc_motor_t *motor,
         rc = mfoc_openloop_Init(&openloop, &openloop_cfg);
         if (rc != MFOC_RESULT_OK) { return rc; }
     }
+    mfoc_sensorless_start_t sensorless = {0};
+    rc = mfoc_sensorless_start_Prepare(&sensorless, cfg->openloop.sample_hz,
+                                       &cfg->sensorless);
+    if (rc != MFOC_RESULT_OK) { return rc; }
     const mfoc_port_cfg_t port_cfg = {
         .current_base_milliamp = cfg->current_base_milliamp,
         .voltage_base_millivolt = cfg->voltage_base_millivolt,
@@ -131,10 +142,7 @@ mfoc_result_t mfoc_motor_Init(mfoc_motor_t *motor,
     motor->speed = speed;
     motor->speed_divider = cfg->speed_divider;
     motor->openloop = openloop;
-    if (cfg->openloop.sample_hz != 0U) {
-        mfoc_sensorless_start_Init(&motor->sensorless_start,
-                                   cfg->openloop.sample_hz);
-    }
+    motor->sensorless_start = sensorless;
 #if MFOC_IDENTIFICATION_ENABLE
     motor->identification.timing_mismatch =
         cfg->electrical_speed_base_hz !=
@@ -146,8 +154,9 @@ mfoc_result_t mfoc_motor_Init(mfoc_motor_t *motor,
     motor->limits = cfg->limits;
     motor->mode = MFOC_MOTOR_MODE_CURRENT;
     motor->irq_result = MFOC_RESULT_INVALID_STATE;
-    motor->hold_ticks = ((mfoc_tick_t)tick_hz * MFOC_MOTOR_ALIGN_TIME_MS +
-        999U) / 1000U;
+    const uint32_t align_ms = cfg->align_time_ms != 0U ? cfg->align_time_ms :
+        MFOC_MOTOR_ALIGN_TIME_MS;
+    motor->hold_ticks = ((mfoc_tick_t)tick_hz * align_ms + 999U) / 1000U;
     motor->state = MFOC_MOTOR_IDLE;
     return MFOC_RESULT_OK;
 }
@@ -155,6 +164,9 @@ mfoc_result_t mfoc_motor_Init(mfoc_motor_t *motor,
 /** @brief Invalidate telemetry and initialize the next neutral interval. */
 static inline void _mfoc_motor_ResetOutputs(mfoc_motor_t *motor)
 {
+#if MFOC_MOTOR_SW_OVERCURRENT_ENABLE
+    motor->i_fault_count = 0U;
+#endif
     motor->previous_core_output_valid = false;
     motor->previous_voltage_ab_valid = false;
 #if MFOC_PWM_PRELOAD_DELAY
@@ -193,6 +205,15 @@ static mfoc_result_t _mfoc_motor_StartPwm(mfoc_motor_t *motor)
     return MFOC_RESULT_OK;
 }
 
+/** @brief An existing hold or identification owns the next startup. */
+static inline bool _mfoc_motor_OutputReserved(const mfoc_motor_t *motor)
+{
+#if MFOC_IDENTIFICATION_ENABLE
+    if (mfoc_identification_OwnsControl(&motor->identification)) { return true; }
+#endif
+    return motor->hold_active;
+}
+
 /** @brief Start with the HFI policy for the owner of this run. */
 mfoc_result_t mfoc_motor_Start(mfoc_motor_t *motor)
 {
@@ -224,12 +245,7 @@ mfoc_result_t mfoc_motor_Start(mfoc_motor_t *motor)
 #endif
 #if MFOC_FEEDBACK_ENABLE_HFI
     /* Align and forced rotation both start in their fixed-angle hold. */
-    bool closed_loop = !motor->hold_active;
-#if MFOC_IDENTIFICATION_ENABLE
-    closed_loop = closed_loop &&
-        !mfoc_identification_OwnsControl(&motor->identification);
-#endif
-    mfoc_feedback_PrepareHfi(&motor->feedback, closed_loop);
+    mfoc_feedback_PrepareHfi(&motor->feedback, !_mfoc_motor_OutputReserved(motor));
 #endif
     return _mfoc_motor_StartPwm(motor);
 }
@@ -239,15 +255,10 @@ mfoc_result_t mfoc_motor_Start(mfoc_motor_t *motor)
  * @return Physical shutdown status. */
 mfoc_result_t mfoc_motor_Trip(mfoc_motor_t *motor, uint32_t faults)
 {
-#if !MFOC_PWM_PRELOAD_DELAY
-    _mfoc_motor_ResetOutputs(motor);
-#endif
-    motor->faults |= faults;
+    /* Close the Step gate before updating the shared fault latch/history. */
     motor->state = MFOC_MOTOR_FAULT;
-#if MFOC_PWM_PRELOAD_DELAY
-    /* Exclude the sampling ISR before clearing the two interval records. */
+    motor->faults |= faults;
     _mfoc_motor_ResetOutputs(motor);
-#endif
     motor->current_cmd = (mfoc_dq_t){0};
     mfoc_sensorless_start_Stop(&motor->sensorless_start);
     motor->openloop_active = false;
@@ -257,6 +268,19 @@ mfoc_result_t mfoc_motor_Trip(mfoc_motor_t *motor, uint32_t faults)
         motor->faults |= MFOC_MOTOR_FAULT_PWM;
     }
     return rc;
+}
+
+static void _mfoc_motor_ResetCommands(mfoc_motor_t *motor)
+{
+    motor->current_cmd = (mfoc_dq_t){0};
+    motor->hold_active = false;
+    motor->hold_started = 0U;
+    mfoc_sensorless_start_Stop(&motor->sensorless_start);
+    motor->openloop_active = false;
+    mfoc_openloop_Reset(&motor->openloop, (mfoc_angle_t){0U});
+    motor->speed_ref = MFOC_ZERO;
+    motor->speed_count = 0U;
+    motor->mode = MFOC_MOTOR_MODE_CURRENT;
 }
 
 /** @brief Stop PWM and reset control while preserving fault history.
@@ -274,7 +298,7 @@ mfoc_result_t mfoc_motor_Stop(mfoc_motor_t *motor)
 #if MFOC_IDENTIFICATION_ENABLE
     mfoc_identification_Stop(&motor->identification);
 #endif
-    motor->current_cmd = (mfoc_dq_t){0};
+    _mfoc_motor_ResetCommands(motor);
     mfoc_result_t reset = mfoc_core_Reset(&motor->core);
     if (rc != MFOC_RESULT_OK) { motor->faults |= MFOC_MOTOR_FAULT_PWM; }
     if (reset != MFOC_RESULT_OK) {
@@ -283,19 +307,11 @@ mfoc_result_t mfoc_motor_Stop(mfoc_motor_t *motor)
     }
     motor->state = motor->faults != 0U ?
         MFOC_MOTOR_FAULT : MFOC_MOTOR_IDLE;
-    motor->hold_active = false;
-    motor->hold_started = 0U;
-    mfoc_sensorless_start_Stop(&motor->sensorless_start);
-    motor->openloop_active = false;
-    mfoc_openloop_Reset(&motor->openloop, (mfoc_angle_t){0U});
     _mfoc_motor_ResetOutputs(motor);
     if (motor->speed_divider != 0U) {
         mfoc_result_t speed_reset = mfoc_pi_Reset(&motor->speed);
         if (rc == MFOC_RESULT_OK) { rc = speed_reset; }
     }
-    motor->speed_ref = MFOC_ZERO;
-    motor->speed_count = 0U;
-    motor->mode = MFOC_MOTOR_MODE_CURRENT;
     return rc;
 }
 
@@ -306,6 +322,9 @@ mfoc_result_t mfoc_motor_ClearFault(mfoc_motor_t *motor)
     if (motor == NULL) { return MFOC_RESULT_NULL; }
     mfoc_result_t rc = MFOC_RESULT_INVALID_STATE;
     if (motor->state == MFOC_MOTOR_FAULT) {
+#if MFOC_MOTOR_SW_OVERCURRENT_ENABLE
+        motor->i_fault_count = 0U;
+#endif
 #if MFOC_IDENTIFICATION_ENABLE
         mfoc_identification_Stop(&motor->identification);
 #endif
@@ -318,15 +337,7 @@ mfoc_result_t mfoc_motor_ClearFault(mfoc_motor_t *motor)
             rc = mfoc_pi_Reset(&motor->speed);
         }
         if (rc == MFOC_RESULT_OK) {
-            motor->current_cmd = (mfoc_dq_t){0};
-            mfoc_openloop_Reset(&motor->openloop, (mfoc_angle_t){0U});
-            motor->hold_active = false;
-            motor->hold_started = 0U;
-            mfoc_sensorless_start_Stop(&motor->sensorless_start);
-            motor->openloop_active = false;
-            motor->speed_ref = MFOC_ZERO;
-            motor->speed_count = 0U;
-            motor->mode = MFOC_MOTOR_MODE_CURRENT;
+            _mfoc_motor_ResetCommands(motor);
             motor->faults = 0U;
             motor->state = MFOC_MOTOR_IDLE;
         }
@@ -340,14 +351,9 @@ mfoc_result_t mfoc_motor_ClearFault(mfoc_motor_t *motor)
 static bool _mfoc_motor_CanSetReference(const mfoc_motor_t *motor,
     mfoc_motor_state_t state, mfoc_motor_mode_t mode)
 {
-#if MFOC_IDENTIFICATION_ENABLE
-    if (mfoc_identification_OwnsControl(&motor->identification)) {
-        return false;
-    }
-#endif
     return (state == MFOC_MOTOR_IDLE ||
             (state == MFOC_MOTOR_RUNNING && motor->mode == mode)) &&
-           !motor->hold_active && !motor->openloop_active &&
+           !_mfoc_motor_OutputReserved(motor) && !motor->openloop_active &&
            motor->sensorless_start.state == MFOC_SENSORLESS_START_NONE;
 }
 
@@ -408,27 +414,20 @@ mfoc_result_t mfoc_motor_Run(mfoc_motor_t *motor)
 #endif
 #if MFOC_IDENTIFICATION_ENABLE
     if (mfoc_identification_OwnsControl(&motor->identification)) {
+        mfoc_fsm_rt_t progress = MFOC_FSM_ONGOING;
+        if (motor->state == MFOC_MOTOR_RUNNING) {
+            progress = mfoc_identification_Run(&motor->identification);
+        }
+        /* Step may have tripped while the foreground evaluated the stage. */
         if (motor->state == MFOC_MOTOR_FAULT) {
             mfoc_identification_Stop(&motor->identification);
             return MFOC_RESULT_SAFETY;
         }
-        if (motor->state == MFOC_MOTOR_RUNNING) {
-            mfoc_fsm_rt_t progress =
-                mfoc_identification_Run(&motor->identification);
-            if (motor->state != MFOC_MOTOR_RUNNING) {
-                mfoc_identification_Stop(&motor->identification);
-                return MFOC_RESULT_SAFETY;
-            }
-            if (progress == MFOC_FSM_FAILED) {
-                return _mfoc_motor_Fail(motor, MFOC_MOTOR_FAULT_EXTERNAL,
-                                        MFOC_RESULT_SAFETY);
-            }
-            if (progress == MFOC_FSM_COMPLETE) {
-                return mfoc_motor_Stop(motor);
-            }
-            return MFOC_RESULT_OK;
+        if (progress == MFOC_FSM_FAILED) {
+            return _mfoc_motor_Fail(motor, MFOC_MOTOR_FAULT_EXTERNAL,
+                                    MFOC_RESULT_SAFETY);
         }
-        return MFOC_RESULT_OK;
+        return progress == MFOC_FSM_COMPLETE ? mfoc_motor_Stop(motor) : MFOC_RESULT_OK;
     }
 #endif
     /* Run ends the fixed-angle hold; ISR startup budget remains paused. */
@@ -470,17 +469,6 @@ mfoc_result_t mfoc_motor_Run(mfoc_motor_t *motor)
         MFOC_RESULT_OK : position_rc;
 }
 
-/** @brief An existing hold or identification owns the next startup. */
-static inline bool _mfoc_motor_OutputReserved(const mfoc_motor_t *motor)
-{
-#if MFOC_IDENTIFICATION_ENABLE
-    return motor->hold_active ||
-        mfoc_identification_OwnsControl(&motor->identification);
-#else
-    return motor->hold_active;
-#endif
-}
-
 #if MFOC_IDENTIFICATION_ENABLE
 /** @brief Arm and start an experiment while preserving a previous result.
  * @param motor Stopped instance. @param operation Requested experiment.
@@ -497,20 +485,20 @@ mfoc_result_t mfoc_motor_StartIdentification(mfoc_motor_t *motor,
     mfoc_identification_t *id = &motor->identification;
     const mfoc_identification_state_t previous_state = id->state;
     const mfoc_identification_operation_t previous_op = id->operation;
-    mfoc_motor_params_t previous_result = {0};
-    if (previous_state == MFOC_IDENTIFICATION_DONE) {
-        previous_result = id->result;
-    }
+    const uint8_t previous_reason = id->fail_reason;
+    const uint8_t previous_stage = id->fail_stage;
+    const mfoc_motor_params_t previous_result = id->result;
     mfoc_result_t rc = mfoc_identification_Start(id, &motor->params, operation,
         mfoc_core_GetBus(&motor->core));
     if (rc != MFOC_RESULT_OK) { return rc; }
     rc = mfoc_motor_Start(motor);
-    if (rc != MFOC_RESULT_OK) {
+    /* An IRQ during enable may already have observed and failed the run. */
+    if (rc != MFOC_RESULT_OK && id->state != MFOC_IDENTIFICATION_ERROR) {
         mfoc_identification_Stop(id);
-        if (previous_state == MFOC_IDENTIFICATION_DONE) {
-            id->result = previous_result;
-        }
+        id->result = previous_result;
         id->operation = previous_op;
+        id->fail_reason = previous_reason;
+        id->fail_stage = previous_stage;
         id->state = previous_state;
     }
     return rc;
@@ -567,6 +555,21 @@ mfoc_result_t mfoc_motor_HfiStart(mfoc_motor_t *motor)
 #endif
 }
 
+/** @brief Start a prepared alignment, timing it from accepted PWM enable. */
+static mfoc_result_t _mfoc_motor_StartHold(mfoc_motor_t *motor)
+{
+    motor->hold_active = true;
+    mfoc_result_t rc = mfoc_motor_Start(motor);
+    if (rc == MFOC_RESULT_OK) {
+        motor->hold_started = mfoc_port_tick();
+    } else {
+        motor->hold_active = false;
+        motor->openloop_active = false;
+        mfoc_sensorless_start_Stop(&motor->sensorless_start);
+    }
+    return rc;
+}
+
 /** @brief Start a fixed d-current hold and a signed forced-angle ramp.
  * @param motor Instance. @param speed Electrical PU. @param id_pu Current.
  * @return Validation or startup status. */
@@ -577,9 +580,8 @@ mfoc_result_t mfoc_motor_OpenLoopStart(mfoc_motor_t *motor,
     if (motor->state != MFOC_MOTOR_IDLE || _mfoc_motor_OutputReserved(motor)) {
         return MFOC_RESULT_INVALID_STATE;
     }
-    if (speed == MFOC_ZERO || speed < -motor->limits.speed_max ||
-        speed > motor->limits.speed_max || id_pu <= MFOC_ZERO ||
-        !_mfoc_motor_InCircle(id_pu, MFOC_ZERO, motor->limits.i_max)) {
+    if (speed == MFOC_ZERO || !(mfoc_abs(speed) <= motor->limits.speed_max &&
+        id_pu > MFOC_ZERO && id_pu <= motor->limits.i_max)) {
         return MFOC_RESULT_OUT_OF_RANGE;
     }
     mfoc_openloop_t loop = motor->openloop;
@@ -590,15 +592,7 @@ mfoc_result_t mfoc_motor_OpenLoopStart(mfoc_motor_t *motor,
     motor->mode = MFOC_MOTOR_MODE_CURRENT;
     motor->openloop_active = true;
     motor->openloop = loop;
-    motor->hold_active = true;
-    rc = mfoc_motor_Start(motor);
-    if (rc != MFOC_RESULT_OK) {
-        motor->hold_active = false;
-        motor->openloop_active = false;
-        return rc;
-    }
-    motor->hold_started = mfoc_port_tick();
-    return MFOC_RESULT_OK;
+    return _mfoc_motor_StartHold(motor);
 }
 
 /** @brief Prepare sensorless hold and ramp before publishing RUNNING.
@@ -621,9 +615,10 @@ mfoc_result_t mfoc_motor_SensorlessStart(mfoc_motor_t *motor,
         motor->speed_divider == 0U) {
         return MFOC_RESULT_INVALID_STATE;
     }
-    if (mfoc_abs(speed) < MFOC_SCALAR(MFOC_START_MIN_SPEED_PU) ||
-        mfoc_abs(speed) > motor->limits.speed_max ||
-        current <= MFOC_ZERO || current > motor->limits.i_max) {
+    const mfoc_scalar_t magnitude = mfoc_abs(speed);
+    if (!(magnitude >= motor->sensorless_start.handover_min_speed_pu &&
+          magnitude <= motor->limits.speed_max &&
+          current > MFOC_ZERO && current <= motor->limits.i_max)) {
         return MFOC_RESULT_OUT_OF_RANGE;
     }
     mfoc_scalar_t iq = speed > MFOC_ZERO ? current : -current;
@@ -642,14 +637,7 @@ mfoc_result_t mfoc_motor_SensorlessStart(mfoc_motor_t *motor,
     motor->speed_count = 0U;
     motor->mode = MFOC_MOTOR_MODE_CURRENT;
     mfoc_sensorless_start_Start(&motor->sensorless_start, speed, current);
-    motor->hold_active = true;
-    motor->hold_started = mfoc_port_tick();
-    rc = mfoc_motor_Start(motor);
-    if (rc != MFOC_RESULT_OK) {
-        motor->hold_active = false;
-        mfoc_sensorless_start_Stop(&motor->sensorless_start);
-    }
-    return rc;
+    return _mfoc_motor_StartHold(motor);
 #endif
 }
 
@@ -659,27 +647,18 @@ mfoc_result_t mfoc_motor_SensorlessStart(mfoc_motor_t *motor,
 mfoc_result_t mfoc_motor_AlignStart(mfoc_motor_t *motor,
     mfoc_scalar_t id_pu, mfoc_scalar_t angle_pu)
 {
+    if (motor == NULL) { return MFOC_RESULT_NULL; }
     if (motor->state != MFOC_MOTOR_IDLE || _mfoc_motor_OutputReserved(motor)) {
         return MFOC_RESULT_INVALID_STATE;
     }
-    if (angle_pu < MFOC_ZERO || angle_pu >= MFOC_ONE) {
-        return MFOC_RESULT_OUT_OF_RANGE;
-    }
-    if (id_pu <= MFOC_ZERO ||
-        !_mfoc_motor_InCircle(id_pu, MFOC_ZERO, motor->limits.i_max)) {
+    if (!(angle_pu >= MFOC_ZERO && angle_pu < MFOC_ONE &&
+          id_pu > MFOC_ZERO && id_pu <= motor->limits.i_max)) {
         return MFOC_RESULT_OUT_OF_RANGE;
     }
     motor->fixed_id = id_pu;
     mfoc_openloop_Reset(&motor->openloop,
                          mfoc_angle_from_scalar(angle_pu));
-    motor->hold_active = true;
-    mfoc_result_t rc = mfoc_motor_Start(motor);
-    if (rc != MFOC_RESULT_OK) {
-        motor->hold_active = false;
-        return rc;
-    }
-    motor->hold_started = mfoc_port_tick();
-    return MFOC_RESULT_OK;
+    return _mfoc_motor_StartHold(motor);
 }
 
 /** @brief Select speed mode while idle or update its running reference.
@@ -693,14 +672,14 @@ mfoc_result_t mfoc_motor_SetSpeed(mfoc_motor_t *motor,
         !_mfoc_motor_CanSetReference(motor, state, MFOC_MOTOR_MODE_SPEED)) {
         return MFOC_RESULT_INVALID_STATE;
     }
-    if (ref < -motor->limits.speed_max || ref > motor->limits.speed_max) {
+    if (!(ref >= -motor->limits.speed_max && ref <= motor->limits.speed_max)) {
         return MFOC_RESULT_OUT_OF_RANGE;
     }
 #if MFOC_FEEDBACK_BACKEND == MFOC_FEEDBACK_SMO || \
     MFOC_FEEDBACK_BACKEND == MFOC_FEEDBACK_FLUX ||                              \
     MFOC_FEEDBACK_BACKEND == MFOC_FEEDBACK_EKF
     if (state == MFOC_MOTOR_RUNNING &&
-        (mfoc_abs(ref) < MFOC_SCALAR(MFOC_START_MIN_SPEED_PU) ||
+        (mfoc_abs(ref) < motor->sensorless_start.run_min_speed_pu ||
          (ref > MFOC_ZERO) != (motor->speed_ref > MFOC_ZERO))) {
         return MFOC_RESULT_OUT_OF_RANGE;
     }
@@ -785,6 +764,40 @@ static mfoc_result_t _mfoc_motor_SelectReference(mfoc_motor_t *motor,
     return MFOC_RESULT_OK;
 }
 
+/** @brief Detect consecutive phase samples outside the configured bounds.
+ * @param motor Running instance. @param current Fresh sample in I/Ibase.
+ * @return OK or the fault status from closing the phase outputs. */
+static inline mfoc_result_t _mfoc_motor_CheckOvercurrent(mfoc_motor_t *motor,
+    const mfoc_uvw_t *current)
+{
+#if MFOC_MOTOR_SW_OVERCURRENT_ENABLE
+    const mfoc_scalar_t limit = motor->limits.i_fault;
+    if (limit == MFOC_ZERO) { return MFOC_RESULT_OK; }
+    /* Signed bounds also detect INT32_MIN at the largest FIXED threshold. */
+    const mfoc_scalar_t lower = -limit;
+    if (current->qU < lower || current->qU > limit ||
+        current->qV < lower || current->qV > limit ||
+        current->qW < lower || current->qW > limit) {
+        const uint32_t count = (uint32_t)motor->i_fault_count + 1U;
+        if (count >= motor->limits.i_fault_samples) {
+#if MFOC_IDENTIFICATION_ENABLE
+            mfoc_identification_Fail(&motor->identification,
+                MFOC_IDENTIFICATION_FAIL_OVERCURRENT);
+#endif
+            return _mfoc_motor_Fail(motor, MFOC_MOTOR_FAULT_OVERCURRENT,
+                                    MFOC_RESULT_SAFETY);
+        }
+        motor->i_fault_count = (uint16_t)count;
+    } else {
+        motor->i_fault_count = 0U;
+    }
+#else
+    (void)motor;
+    (void)current;
+#endif
+    return MFOC_RESULT_OK;
+}
+
 /** @brief Sample current, execute control, and submit the resulting PWM.
  * @param motor Initialized instance. @return Sampling/control/PWM status.
  * @note Feedback and identification consume i[k] and the voltage over
@@ -801,6 +814,8 @@ mfoc_result_t mfoc_motor_Step(mfoc_motor_t *motor)
     if (rc != MFOC_RESULT_OK) {
         return _mfoc_motor_Fail(motor, MFOC_MOTOR_FAULT_SAMPLE, rc);
     }
+    rc = _mfoc_motor_CheckOvercurrent(motor, &current);
+    if (rc != MFOC_RESULT_OK) { return rc; }
     mfoc_core_input_t core_input;
     mfoc_clarke(current.qU, current.qV, current.qW, &core_input.i);
 
@@ -838,19 +853,15 @@ mfoc_result_t mfoc_motor_Step(mfoc_motor_t *motor)
         excitation = request.excitation;
 #endif
 
-        switch (frame.control) {
-        case MFOC_IDENTIFICATION_CONTROL_VOLTAGE:
+        if (frame.control == MFOC_IDENTIFICATION_CONTROL_VOLTAGE) {
             mfoc_svpwm(&request.modulation_ab, &output.duty);
             output.bus = mfoc_core_GetBus(&motor->core);
-            break;
-        default: {
+        } else {
             /* VIRTUAL: the algorithm owns the current target and angle. */
             core_input.u_inject_ab = (mfoc_ab_t){0};
             core_input.ref = request.i_ref;
             core_input.angle = request.angle;
             mfoc_core_Step(&motor->core, &core_input, &output);
-            break;
-        }
         }
     } else
 #endif

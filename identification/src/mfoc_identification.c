@@ -15,6 +15,38 @@ void mfoc_identification_Init(mfoc_identification_t *id)
     *id = (mfoc_identification_t){0};
 }
 
+/* Check physical bounds before quantizing a compile-time PU setting. */
+#define POSITIVE_UNIT(v) ((v) > 0.0f && (v) <= 1.0f && MFOC_SCALAR(v) > MFOC_ZERO)
+
+/** @brief Require representable excitation and ordered rotation bands. */
+static bool _mfoc_identification_ProfileValid(
+    mfoc_identification_operation_t operation)
+{
+    if (!POSITIVE_UNIT(MFOC_IDENTIFICATION_RS_CURRENT_MAX) ||
+        !POSITIVE_UNIT(MFOC_IDENTIFICATION_RS_MODULATION_LOW)) {
+        return false;
+    }
+    if (operation == MFOC_IDENTIFICATION_ELECTRICAL ||
+        operation == MFOC_IDENTIFICATION_RESISTANCE) {
+        return POSITIVE_UNIT(MFOC_IDENTIFICATION_RS_MODULATION_HIGH) &&
+            MFOC_SCALAR(MFOC_IDENTIFICATION_RS_MODULATION_HIGH) >
+                MFOC_SCALAR(MFOC_IDENTIFICATION_RS_MODULATION_LOW) &&
+            (operation == MFOC_IDENTIFICATION_RESISTANCE ||
+             POSITIVE_UNIT(MFOC_IDENTIFICATION_L_PULSE));
+    }
+    /* Both inertia seek margins must stay within the observable speed band. */
+    const float low = 1.0f / MFOC_IDENTIFICATION_INERTIA_LOW_DIV;
+    const float high = MFOC_IDENTIFICATION_INERTIA_HIGH_RATIO;
+    return POSITIVE_UNIT(MFOC_IDENTIFICATION_ROTATION_TARGET_RATIO) &&
+        POSITIVE_UNIT(MFOC_IDENTIFICATION_ROTATION_EMF_MIN_PU) &&
+        POSITIVE_UNIT(MFOC_IDENTIFICATION_ROTATION_ANGLE_ERROR_PU) &&
+        MFOC_IDENTIFICATION_ROTATION_ANGLE_ERROR_PU <= 0.5f &&
+        POSITIVE_UNIT(MFOC_IDENTIFICATION_ROTATION_CURRENT_STABILITY_PU) &&
+        (operation == MFOC_IDENTIFICATION_FLUX ||
+         (low > 0.3125f && high > low && high < 0.9375f &&
+          POSITIVE_UNIT(MFOC_IDENTIFICATION_INERTIA_CURRENT_MAX)));
+}
+
 /** @brief Arm an experiment, preserving unmeasured model fields.
  * @param id Instance. @param model Existing model.
  * @return OK or INVALID_STATE if already active. */
@@ -23,7 +55,9 @@ mfoc_result_t mfoc_identification_Start(mfoc_identification_t *id,
     mfoc_identification_operation_t operation, mfoc_scalar_t bus)
 {
     if (id == NULL || model == NULL) { return MFOC_RESULT_NULL; }
-    if (bus <= MFOC_ZERO) { return MFOC_RESULT_INVALID_ARGUMENT; }
+    if (!(bus > MFOC_ZERO) || !mfoc_scalar_is_finite(bus)) {
+        return MFOC_RESULT_INVALID_ARGUMENT;
+    }
     if (operation < MFOC_IDENTIFICATION_ELECTRICAL ||
         operation > MFOC_IDENTIFICATION_RESISTANCE) {
         return MFOC_RESULT_INVALID_ARGUMENT;
@@ -31,7 +65,8 @@ mfoc_result_t mfoc_identification_Start(mfoc_identification_t *id,
     if (id->state == MFOC_IDENTIFICATION_RUNNING) {
         return MFOC_RESULT_INVALID_STATE;
     }
-    if (operation != MFOC_IDENTIFICATION_RESISTANCE && id->timing_mismatch) {
+    if (!_mfoc_identification_ProfileValid(operation) ||
+        (operation != MFOC_IDENTIFICATION_RESISTANCE && id->timing_mismatch)) {
         return MFOC_RESULT_OUT_OF_RANGE;
     }
     if (operation == MFOC_IDENTIFICATION_FLUX ||
@@ -64,6 +99,8 @@ mfoc_result_t mfoc_identification_Start(mfoc_identification_t *id,
     id->stage_started = 0U;
     id->stage_ticks = ((mfoc_tick_t)tick_hz *
         MFOC_IDENTIFICATION_STAGE_TIMEOUT_MS + 999U) / 1000U;
+    id->fail_reason = MFOC_IDENTIFICATION_FAIL_NONE;
+    id->fail_stage = MFOC_IDENTIFICATION_STAGE_NONE;
     id->stage_done = false;
     id->stage = MFOC_IDENTIFICATION_STAGE_ALIGN;
     id->state = MFOC_IDENTIFICATION_RUNNING;
@@ -80,9 +117,28 @@ void mfoc_identification_Stop(mfoc_identification_t *id)
     }
 }
 
+/** @brief Publish a neutral route and latch the first terminal failure. */
+void mfoc_identification_Fail(mfoc_identification_t *id,
+    mfoc_identification_fail_reason_t reason)
+{
+    const mfoc_identification_stage_t stage = id->stage;
+    if (id->state != MFOC_IDENTIFICATION_RUNNING ||
+        stage == MFOC_IDENTIFICATION_STAGE_COMPLETE) {
+        return;
+    }
+    id->stage = MFOC_IDENTIFICATION_STAGE_COMPLETE;
+    /* An ISR before the neutral route may already have published a cause. */
+    if (id->state == MFOC_IDENTIFICATION_RUNNING) {
+        id->fail_stage = (uint8_t)stage;
+        id->fail_reason = (uint8_t)reason;
+        id->state = MFOC_IDENTIFICATION_ERROR;
+    }
+}
+
 /** @brief Finish a sampled stage and publish its successor to the ISR.
- * @param id Instance with stage_done set. @return True on success. */
-static bool _mfoc_identification_AdvanceStage(mfoc_identification_t *id)
+ * @param id Instance with stage_done set. @return NONE on success. */
+static mfoc_identification_fail_reason_t _mfoc_identification_AdvanceStage(
+    mfoc_identification_t *id)
 {
     switch (id->stage) {
     case MFOC_IDENTIFICATION_STAGE_ALIGN:
@@ -96,9 +152,10 @@ static bool _mfoc_identification_AdvanceStage(mfoc_identification_t *id)
             id->stage = MFOC_IDENTIFICATION_STAGE_SPINUP;
         }
         break;
-    case MFOC_IDENTIFICATION_STAGE_RS:
-        if (mfoc_identification_rs_Finish(&id->work.rs, &id->result.rs) !=
-            MFOC_FSM_COMPLETE) { return false; }
+    case MFOC_IDENTIFICATION_STAGE_RS: {
+        const mfoc_identification_fail_reason_t reason =
+            mfoc_identification_rs_FinishReason(&id->work.rs, &id->result.rs);
+        if (reason != MFOC_IDENTIFICATION_FAIL_NONE) { return reason; }
         if (id->operation == MFOC_IDENTIFICATION_RESISTANCE) {
             id->stage = MFOC_IDENTIFICATION_STAGE_COMPLETE;
         } else {
@@ -106,12 +163,14 @@ static bool _mfoc_identification_AdvanceStage(mfoc_identification_t *id)
             id->stage = MFOC_IDENTIFICATION_STAGE_LD;
         }
         break;
+    }
     case MFOC_IDENTIFICATION_STAGE_LD:
     case MFOC_IDENTIFICATION_STAGE_LQ: {
         bool d_axis = id->stage == MFOC_IDENTIFICATION_STAGE_LD;
-        if (mfoc_identification_inductance_SeriesFinish(&id->work.inductance,
-                id->result.rs, d_axis ? &id->result.ld : &id->result.lq) !=
-            MFOC_FSM_COMPLETE) { return false; }
+        const mfoc_identification_fail_reason_t reason =
+            mfoc_identification_inductance_SeriesFinish(&id->work.inductance,
+                id->result.rs, d_axis ? &id->result.ld : &id->result.lq);
+        if (reason != MFOC_IDENTIFICATION_FAIL_NONE) { return reason; }
         if (d_axis) {
             id->work.inductance = (mfoc_identification_inductance_series_t){0};
             id->stage = MFOC_IDENTIFICATION_STAGE_LQ;
@@ -122,20 +181,24 @@ static bool _mfoc_identification_AdvanceStage(mfoc_identification_t *id)
     }
     case MFOC_IDENTIFICATION_STAGE_ROTATION_FINISH: {
         bool flux = id->operation == MFOC_IDENTIFICATION_FLUX;
-        if (mfoc_identification_rotation_Finish(&id->work.rotating,
+        const mfoc_identification_fail_reason_t reason =
+            mfoc_identification_rotation_FinishReason(&id->work.rotating,
                 flux ? MFOC_ROTATION_FLUX : MFOC_ROTATION_INERTIA,
-                &id->result, flux ? &id->result.flux : &id->result.inertia) !=
-            MFOC_FSM_COMPLETE) { return false; }
+                &id->result, flux ? &id->result.flux : &id->result.inertia);
+        if (reason != MFOC_IDENTIFICATION_FAIL_NONE) { return reason; }
         id->stage = MFOC_IDENTIFICATION_STAGE_COMPLETE;
         break;
     }
     default:
-        return false;
+        return MFOC_IDENTIFICATION_FAIL_UNOBSERVABLE;
     }
-    if (id->stage != MFOC_IDENTIFICATION_STAGE_COMPLETE) {
+    if (id->state != MFOC_IDENTIFICATION_RUNNING) {
+        /* A phase overcurrent may have preempted foreground evaluation. */
+        id->stage = MFOC_IDENTIFICATION_STAGE_COMPLETE;
+    } else if (id->stage != MFOC_IDENTIFICATION_STAGE_COMPLETE) {
         id->stage_done = false;
     }
-    return true;
+    return MFOC_IDENTIFICATION_FAIL_NONE;
 }
 
 /** @brief Poll the foreground stage sequence without blocking.
@@ -150,10 +213,11 @@ mfoc_fsm_rt_t mfoc_identification_Run(mfoc_identification_t *id)
             id->state != MFOC_IDENTIFICATION_RUNNING ||
             mfoc_port_tick() - id->stage_started >= id->stage_ticks);
         if (id->state != MFOC_IDENTIFICATION_RUNNING) { break; }
-        if (!id->stage_done || !_mfoc_identification_AdvanceStage(id)) {
-            /* An ISR can preempt Motor before the PWM stop reaches the Port. */
-            id->stage = MFOC_IDENTIFICATION_STAGE_COMPLETE;
-            id->state = MFOC_IDENTIFICATION_ERROR;
+        const mfoc_identification_fail_reason_t reason = id->stage_done ?
+            _mfoc_identification_AdvanceStage(id) :
+            MFOC_IDENTIFICATION_FAIL_TIMEOUT;
+        if (reason != MFOC_IDENTIFICATION_FAIL_NONE) {
+            mfoc_identification_Fail(id, reason);
             break;
         }
     }
@@ -171,6 +235,18 @@ mfoc_identification_state_t mfoc_identification_GetStatus(
     const mfoc_identification_t *id)
 {
     return id->state;
+}
+
+mfoc_identification_fail_reason_t mfoc_identification_GetFailReason(
+    const mfoc_identification_t *id, mfoc_identification_stage_t *stage)
+{
+    const bool failed = id != NULL && id->state == MFOC_IDENTIFICATION_ERROR;
+    if (stage != NULL) {
+        *stage = failed ? (mfoc_identification_stage_t)id->fail_stage :
+            MFOC_IDENTIFICATION_STAGE_NONE;
+    }
+    return failed ? (mfoc_identification_fail_reason_t)id->fail_reason :
+        MFOC_IDENTIFICATION_FAIL_NONE;
 }
 
 /** @brief Publish the complete model only after successful identification.
@@ -191,7 +267,6 @@ mfoc_result_t mfoc_identification_GetResult(const mfoc_identification_t *id,
 static bool _mfoc_identification_CurrentAllowed(const mfoc_ab_t *current,
                                                 mfoc_scalar_t limit)
 {
-    if (current == NULL) { return false; }
     const mfoc_scalar_t beta_limit = limit - mfoc_abs(current->qAlpha);
     return current->qBeta >= -beta_limit && current->qBeta <= beta_limit;
 }
@@ -217,10 +292,11 @@ mfoc_identification_control_t mfoc_identification_SampleStage(
 {
     *output = (mfoc_identification_output_t){.angle = id->angle};
     mfoc_fsm_rt_t progress = MFOC_FSM_FAILED;
-    if (!_mfoc_identification_CurrentAllowed(input->i_ab_k,
-                                              id->current_limit)) {
-        id->stage = MFOC_IDENTIFICATION_STAGE_COMPLETE;
-        id->state = MFOC_IDENTIFICATION_ERROR;
+    mfoc_identification_fail_reason_t reason = MFOC_IDENTIFICATION_FAIL_UNOBSERVABLE;
+    if (input->i_ab_k == NULL ||
+        !_mfoc_identification_CurrentAllowed(input->i_ab_k, id->current_limit)) {
+        mfoc_identification_Fail(id, input->i_ab_k == NULL ? reason :
+            MFOC_IDENTIFICATION_FAIL_OVERCURRENT);
         return MFOC_IDENTIFICATION_CONTROL_VOLTAGE;
     }
     switch (stage) {
@@ -324,8 +400,9 @@ mfoc_identification_control_t mfoc_identification_SampleStage(
     case MFOC_IDENTIFICATION_STAGE_FLUX:
     case MFOC_IDENTIFICATION_STAGE_INERTIA: {
         mfoc_rotation_stage_t phase = (mfoc_rotation_stage_t)stage;
-        progress = mfoc_identification_rotation_Step(&id->work.rotating,
+        const int status = mfoc_identification_rotation_Sample(&id->work.rotating,
             phase, &id->result, input->i_ab_k, input->u_ab_previous);
+        progress = mfoc_identification_LeafProgress(status);
         if (progress == MFOC_FSM_ONGOING ||
             (progress == MFOC_FSM_COMPLETE && phase == MFOC_ROTATION_SPINUP)) {
             if (progress == MFOC_FSM_COMPLETE) {
@@ -339,7 +416,11 @@ mfoc_identification_control_t mfoc_identification_SampleStage(
             output->i_ref = id->work.rotating.i_ref;
             return MFOC_IDENTIFICATION_CONTROL_VIRTUAL;
         }
-        id->stage = MFOC_IDENTIFICATION_STAGE_ROTATION_FINISH;
+        if (progress == MFOC_FSM_COMPLETE) {
+            id->stage = MFOC_IDENTIFICATION_STAGE_ROTATION_FINISH;
+        } else {
+            reason = (mfoc_identification_fail_reason_t)status;
+        }
         break;
     }
     default:
@@ -347,12 +428,9 @@ mfoc_identification_control_t mfoc_identification_SampleStage(
         break;
     }
     if (progress == MFOC_FSM_FAILED) {
-        id->stage = MFOC_IDENTIFICATION_STAGE_COMPLETE;
-        id->state = MFOC_IDENTIFICATION_ERROR;
+        mfoc_identification_Fail(id, reason);
     } else if (progress == MFOC_FSM_COMPLETE) {
         id->stage_done = true;
-    } else {
-        /* Leaf retains sampling history until a terminal result. */
     }
     return MFOC_IDENTIFICATION_CONTROL_VOLTAGE;
 }

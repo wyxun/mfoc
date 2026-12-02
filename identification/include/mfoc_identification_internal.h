@@ -17,6 +17,15 @@
     MFOC_ABI_ENTRY(mfoc_identification_inductance_SeriesFinish)
 #define mfoc_identification_SampleStage \
     MFOC_ABI_ENTRY(mfoc_identification_SampleStage)
+#define mfoc_identification_Fail MFOC_ABI_ENTRY(mfoc_identification_Fail)
+#define mfoc_identification_rs_FinishReason \
+    MFOC_ABI_ENTRY(mfoc_identification_rs_FinishReason)
+#define mfoc_identification_rotation_Sample \
+    MFOC_ABI_ENTRY(mfoc_identification_rotation_Sample)
+#define mfoc_identification_rotation_FinishReason \
+    MFOC_ABI_ENTRY(mfoc_identification_rotation_FinishReason)
+#define mfoc_identification_inertia_FinishReason \
+    MFOC_ABI_ENTRY(mfoc_identification_inertia_FinishReason)
 #endif
 
 /* Compile-time conversions for encoderless rotating experiments. */
@@ -41,9 +50,34 @@ mfoc_fsm_rt_t mfoc_identification_inductance_SeriesStep(
  * @param state Frozen capture. @param rs Measured resistance in PU.
  * @param inductance Result in PU, changed only on success.
  * @return Complete or failed. */
-mfoc_fsm_rt_t mfoc_identification_inductance_SeriesFinish(
+mfoc_identification_fail_reason_t mfoc_identification_inductance_SeriesFinish(
     const mfoc_identification_inductance_series_t *state,
     mfoc_scalar_t rs, mfoc_scalar_t *inductance);
+
+void mfoc_identification_Fail(mfoc_identification_t *id,
+    mfoc_identification_fail_reason_t reason);
+mfoc_identification_fail_reason_t mfoc_identification_rs_FinishReason(
+    const mfoc_identification_rs_t *state, mfoc_scalar_t *rs);
+/* Leaves report ongoing capture or a terminal failure reason (NONE on
+ * completion). Standalone leaf entry points keep their existing FSM result. */
+enum { MFOC_IDENTIFICATION_CAPTURE_ONGOING = -1 };
+
+static inline mfoc_fsm_rt_t mfoc_identification_LeafProgress(int status)
+{
+    return status == MFOC_IDENTIFICATION_CAPTURE_ONGOING ? MFOC_FSM_ONGOING :
+        status == MFOC_IDENTIFICATION_FAIL_NONE ? MFOC_FSM_COMPLETE :
+        MFOC_FSM_FAILED;
+}
+
+int mfoc_identification_rotation_Sample(
+    mfoc_identification_rotation_t *s, mfoc_rotation_stage_t stage,
+    const mfoc_motor_params_t *model, const mfoc_ab_t *current,
+    const mfoc_ab_t *previous_voltage);
+mfoc_identification_fail_reason_t mfoc_identification_rotation_FinishReason(
+    const mfoc_identification_rotation_t *s, mfoc_rotation_stage_t stage,
+    const mfoc_motor_params_t *model, mfoc_scalar_t *result);
+mfoc_identification_fail_reason_t mfoc_identification_inertia_FinishReason(
+    const mfoc_rotation_inertia_t *capture, mfoc_scalar_t *result);
 
 /** @brief Control for Motor and the stage for this frame. Identification
  * uses the matching stage for dispatch without a second volatile read. */
@@ -95,7 +129,8 @@ static inline mfoc_identification_control_t mfoc_identification_StepFrame(
     mfoc_identification_t *id, mfoc_identification_frame_t frame,
     const mfoc_identification_input_t *input, mfoc_identification_output_t *output)
 {
-    if (mfoc_identification_IsSampling(id)) {
+    if (frame.stage != MFOC_IDENTIFICATION_STAGE_COMPLETE &&
+        mfoc_identification_IsSampling(id)) {
         return mfoc_identification_SampleStage(id, input, output, frame.stage);
     }
     *output = (mfoc_identification_output_t){.angle = id->angle};

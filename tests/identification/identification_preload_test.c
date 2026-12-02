@@ -9,8 +9,7 @@
 #include <stddef.h>
 #include <stdio.h>
 
-/* Eight bipolar pairs, each containing two fixed-width half-waves. */
-#define SERIES_INTERVALS (16U * MFOC_IDENTIFICATION_L_SAMPLES)
+#define SERIES_INTERVALS MFOC_IDENTIFICATION_L_SERIES_INTERVALS
 
 /** @brief Use a stationary alpha-aligned dq frame in the fixture. */
 static mfoc_ab_t axis_value(bool d_axis, mfoc_scalar_t value)
@@ -131,8 +130,9 @@ static void bad_pulse(bool d_axis)
         const uint8_t tags[] = {MFOC_IDENTIFICATION_EXCITATION_NONE, foreign,
             pulse, pulse, pulse, pulse, pulse};
         for (size_t k = 0U; k < sizeof samples / sizeof samples[0]; ++k) {
-            mfoc_identification_t id = sampling(d_axis ?
-                MFOC_IDENTIFICATION_STAGE_LD : MFOC_IDENTIFICATION_STAGE_LQ);
+            const mfoc_identification_stage_t stage = d_axis ?
+                MFOC_IDENTIFICATION_STAGE_LD : MFOC_IDENTIFICATION_STAGE_LQ;
+            mfoc_identification_t id = sampling(stage);
             id.work.inductance.count = intervals[i];
             const mfoc_identification_input_t input = {
                 .i_ab_k = k == 6U ? &overcurrent : &zero,
@@ -144,6 +144,11 @@ static void bad_pulse(bool d_axis)
             assert(mfoc_identification_Step(&id, &input, &output) ==
                 MFOC_IDENTIFICATION_CONTROL_VOLTAGE);
             assert(id.state == MFOC_IDENTIFICATION_ERROR && !id.stage_done);
+            mfoc_identification_stage_t failed_stage;
+            assert(mfoc_identification_GetFailReason(&id, &failed_stage) ==
+                (k == 6U ? MFOC_IDENTIFICATION_FAIL_OVERCURRENT :
+                           MFOC_IDENTIFICATION_FAIL_UNOBSERVABLE));
+            assert(failed_stage == stage);
             assert(id.work.inductance.count == intervals[i]);
             assert(output.excitation == MFOC_IDENTIFICATION_EXCITATION_NONE);
             assert(output.modulation_ab.qAlpha == MFOC_ZERO);

@@ -5,7 +5,37 @@
  * @date 2026-10-20
  */
 #include "mfoc_pi.h"
+#include <float.h>
 #include <stddef.h>
+
+mfoc_result_t mfoc_pi_SuggestCurrentGains(mfoc_scalar_t rs,
+    mfoc_scalar_t inductance, mfoc_scalar_t base_hz, uint32_t sample_hz,
+    mfoc_scalar_t bandwidth_hz, mfoc_scalar_t *kp, mfoc_scalar_t *ki_ts)
+{
+    if (kp == NULL || ki_ts == NULL) { return MFOC_RESULT_NULL; }
+    if (kp == ki_ts) { return MFOC_RESULT_INVALID_ARGUMENT; }
+    const double hz = (double)bandwidth_hz / MFOC_ONE;
+    if (!(rs > 0 && inductance > 0 && base_hz > 0 && hz > 0.0) ||
+        !mfoc_scalar_is_finite(base_hz) || hz * 10.0 > sample_hz) {
+        return MFOC_RESULT_OUT_OF_RANGE;
+    }
+    /* Compute in the output carrier's units. Widen before multiplication. */
+    const double p = (double)inductance * bandwidth_hz / base_hz;
+    const double i = (double)rs * 6.283185307179586 * hz / sample_hz;
+#if defined(MFOC_NUMERIC_FIXED)
+    if (p < 0.5 || i < 0.5 || p >= (double)INT32_MAX + 0.5 ||
+        i >= (double)INT32_MAX + 0.5) { return MFOC_RESULT_OUT_OF_RANGE; }
+    *kp = (int32_t)(p + 0.5);
+    *ki_ts = (int32_t)(i + 0.5);
+#else
+    if (p > FLT_MAX || i > FLT_MAX || (float)p == 0 || (float)i == 0) {
+        return MFOC_RESULT_OUT_OF_RANGE;
+    }
+    *kp = (float)p;
+    *ki_ts = (float)i;
+#endif
+    return MFOC_RESULT_OK;
+}
 
 #if defined(MFOC_NUMERIC_FIXED)
 /** @brief Sum the Q15 parts for output limiting on the full carrier.

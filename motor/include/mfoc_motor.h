@@ -125,6 +125,9 @@ typedef struct {
     mfoc_scalar_t speed_ref;
     uint16_t speed_divider;
     uint16_t speed_count;
+#if MFOC_MOTOR_SW_OVERCURRENT_ENABLE
+    uint16_t i_fault_count; /* Consecutive overcurrent frames. */
+#endif
     mfoc_tick_t hold_started; /* Port timestamp for fixed-angle hold. */
     mfoc_tick_t hold_ticks; /* Hold duration, converted once during Init. */
     /* Forced-field Id and regulated Iq belong to mutually exclusive modes. */

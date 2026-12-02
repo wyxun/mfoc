@@ -151,6 +151,12 @@ static void fixed_angle(void)
     mfoc_motor_t motor = {0};
     setup(&motor);
     assert(motor.openloop.gain == 0);
+    assert(mfoc_motor_AlignStart(NULL, MFOC_HALF, MFOC_ZERO) == MFOC_RESULT_NULL);
+#if defined(MFOC_NUMERIC_FLOAT)
+    assert(mfoc_motor_AlignStart(&motor, MFOC_HALF, NAN) == MFOC_RESULT_OUT_OF_RANGE);
+    assert(!motor_port_fake.enabled);
+#endif
+    motor_port_fake.enable_delay_ticks = 77U;
     assert(mfoc_motor_AlignStart(&motor, MFOC_SCALAR(0.2f),
         MFOC_SCALAR(0.25f)) == MFOC_RESULT_OK);
     assert(motor.openloop.mode == MFOC_OPENLOOP_ALIGN);
@@ -160,7 +166,10 @@ static void fixed_angle(void)
         assert(motor.openloop.angle.wBam32 == UINT32_C(0x40000000));
     }
     assert(motor_port_fake.feedback_reads == 0U);
-    motor_port_fake.time_ms = MFOC_MOTOR_ALIGN_TIME_MS + 1U;
+    motor_port_fake.time_ms += MFOC_MOTOR_ALIGN_TIME_MS - 1U;
+    assert(mfoc_motor_Run(&motor) == MFOC_RESULT_OK);
+    assert(motor.hold_active && motor_port_fake.calibrations == 0U);
+    ++motor_port_fake.time_ms;
     assert(mfoc_motor_Run(&motor) == MFOC_RESULT_OK);
     assert(motor_port_fake.held_angle.wBam32 == UINT32_C(0x40000000));
     assert(motor.state == MFOC_MOTOR_IDLE && !motor_port_fake.enabled);

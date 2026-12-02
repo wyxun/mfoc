@@ -6,6 +6,7 @@
  */
 #include "mfoc_pi.h"
 #include <assert.h>
+#include <math.h>
 #include <stddef.h>
 #include <stdio.h>
 
@@ -167,6 +168,62 @@ static void test_fixed_range(void)
 }
 #endif
 
+/* Exact zero-order-hold RL response. One queued PWM command becomes active
+ * one sample after its submission, as on the two preload targets. */
+static void current_step(float rs, float inductance)
+{
+    mfoc_pi_params_t cfg = parameters();
+    mfoc_pi_t pi;
+    double current = 0.0, peak = 0.0, applied = 0.0;
+    const double pole = exp(-2.0 * 3.141592653589793 * 400.0 * rs /
+                            (20000.0 * inductance));
+    assert(mfoc_pi_SuggestCurrentGains(mfoc_from_float(rs),
+        mfoc_from_float(inductance), MFOC_SCALAR(400), 20000U,
+        MFOC_SCALAR(400), &cfg.kp, &cfg.ki_ts) == MFOC_RESULT_OK);
+    assert(fabs(mfoc_to_float(cfg.kp) - inductance) <= 1.0 / 32768);
+    assert(fabs(mfoc_to_float(cfg.ki_ts) - rs * 0.125663706) <= 1.0 / 32768);
+    assert(mfoc_pi_Init(&pi, &cfg) == MFOC_RESULT_OK);
+    for (unsigned k = 0U; k < 1200U; ++k) {
+        mfoc_scalar_t next;
+        mfoc_pi_Step(&pi, MFOC_HALF, mfoc_from_float((float)current), &next);
+        current = pole * current + (1.0 - pole) * applied / rs;
+        applied = mfoc_to_float(next);
+        if (current > peak) { peak = current; }
+        assert(isfinite(current));
+        if (k >= 1000U) { assert(fabs(current - 0.5) < 0.005); }
+    }
+    printf("RL Rs=%.3f L=%.3f peak=%.6f final=%.6f\n",
+           (double)rs, (double)inductance, peak, current);
+    assert(peak < 0.55);
+}
+
+static void gain_boundaries(void)
+{
+    mfoc_scalar_t kp = -MFOC_ONE, ki = -MFOC_ONE;
+    assert(mfoc_pi_SuggestCurrentGains(MFOC_ONE, MFOC_ONE, MFOC_ONE,
+        10U, MFOC_ONE, NULL, &ki) == MFOC_RESULT_NULL);
+    assert(mfoc_pi_SuggestCurrentGains(MFOC_ONE, MFOC_ONE, MFOC_ONE,
+        10U, MFOC_ONE, &kp, &kp) == MFOC_RESULT_INVALID_ARGUMENT);
+    assert(mfoc_pi_SuggestCurrentGains(MFOC_ONE, MFOC_ONE, MFOC_ONE,
+        0U, MFOC_ONE, &kp, &ki) == MFOC_RESULT_OUT_OF_RANGE);
+    assert(mfoc_pi_SuggestCurrentGains(MFOC_ONE, MFOC_ONE, MFOC_ONE,
+        9U, MFOC_ONE, &kp, &ki) == MFOC_RESULT_OUT_OF_RANGE);
+#if defined(MFOC_NUMERIC_FIXED)
+    assert(mfoc_pi_SuggestCurrentGains(MFOC_ONE, INT32_MAX, 1,
+        20000U, MFOC_ONE, &kp, &ki) == MFOC_RESULT_OUT_OF_RANGE);
+    assert(mfoc_pi_SuggestCurrentGains(1, MFOC_ONE, MFOC_ONE,
+        20000U, MFOC_ONE, &kp, &ki) == MFOC_RESULT_OUT_OF_RANGE);
+#else
+    assert(mfoc_pi_SuggestCurrentGains(MFOC_ONE, MFOC_ONE, INFINITY,
+        10U, MFOC_ONE, &kp, &ki) == MFOC_RESULT_OUT_OF_RANGE);
+    assert(mfoc_pi_SuggestCurrentGains(NAN, MFOC_ONE, MFOC_ONE,
+        10U, MFOC_ONE, &kp, &ki) == MFOC_RESULT_OUT_OF_RANGE);
+#endif
+    assert(kp == -MFOC_ONE && ki == -MFOC_ONE);
+    assert(mfoc_pi_SuggestCurrentGains(MFOC_ONE, MFOC_ONE, MFOC_ONE,
+        10U, MFOC_ONE, &kp, &ki) == MFOC_RESULT_OK);
+}
+
 /** @brief Run standalone controller contracts. @return Zero on success. */
 int main(void)
 {
@@ -175,6 +232,9 @@ int main(void)
     test_tracking();
     test_crossing();
     test_boundaries();
+    gain_boundaries();
+    current_step(0.02f, 0.05f);
+    current_step(0.2f, 0.005f);
 #if defined(MFOC_NUMERIC_FIXED)
     test_fixed_range();
 #endif

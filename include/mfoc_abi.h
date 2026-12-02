@@ -171,6 +171,7 @@ __asm__(".pushsection .rodata.mfoc_abi,\"aGR\",%progbits,mfoc_ref_"
 #define mfoc_modulation_ModelVoltageAlphaBeta \
     MFOC_ABI_ENTRY(mfoc_modulation_ModelVoltageAlphaBeta)
 #define mfoc_pi_Init MFOC_ABI_ENTRY(mfoc_pi_Init)
+#define mfoc_pi_SuggestCurrentGains MFOC_ABI_ENTRY(mfoc_pi_SuggestCurrentGains)
 #define mfoc_pi_Reset MFOC_ABI_ENTRY(mfoc_pi_Reset)
 #define mfoc_pi_ApplyLimit MFOC_ABI_ENTRY(mfoc_pi_ApplyLimit)
 #define mfoc_pi_Track MFOC_ABI_ENTRY(mfoc_pi_Track)
@@ -257,6 +258,8 @@ __asm__(".pushsection .rodata.mfoc_abi,\"aGR\",%progbits,mfoc_ref_"
 #define mfoc_identification_Run MFOC_ABI_ENTRY(mfoc_identification_Run)
 #define mfoc_identification_GetStatus \
     MFOC_ABI_ENTRY(mfoc_identification_GetStatus)
+#define mfoc_identification_GetFailReason \
+    MFOC_ABI_ENTRY(mfoc_identification_GetFailReason)
 #define mfoc_identification_GetResult \
     MFOC_ABI_ENTRY(mfoc_identification_GetResult)
 #define mfoc_identification_Step MFOC_ABI_ENTRY(mfoc_identification_Step)
