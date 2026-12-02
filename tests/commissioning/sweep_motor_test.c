@@ -98,6 +98,30 @@ static void bidirectional(void)
     assert(sweep.phase == MFOC_COMM_REVERSE && motor_port_fake.enables == 2U);
     settle_leg(&sweep, false);
 
+    /* Seed the last fractional reverse ramp interval, then let Motor Step
+     * reach the integer target with one Q16 unit of velocity still remaining. */
+    mfoc_openloop_t *loop = &motor.openloop;
+    assert(loop->target < 0 && loop->delta == loop->target && loop->delta_frac == 0U);
+    const uint16_t start_fraction = (uint16_t)(loop->delta_step_frac + 1U);
+    loop->delta = loop->target + loop->delta_step + (start_fraction == 0U);
+    loop->delta_frac = start_fraction;
+    assert(mfoc_motor_Step(&motor) == MFOC_RESULT_OK);
+    assert(loop->delta == loop->target && loop->delta_frac == 1U);
+    mfoc_angle_t reference = {UINT32_C(0x12345678)};
+    assert(!mfoc_comm_SweepReference(&sweep, &reference));
+    assert(reference.wBam32 == UINT32_C(0x12345678));
+    assert(mfoc_comm_SweepPoll(&sweep, motor_port_fake.time_ms, true, false,
+        true) == MFOC_RESULT_OK);
+    assert(sweep.phase == MFOC_COMM_REVERSE && loop->delta_frac == 1U);
+    assert(motor.state == MFOC_MOTOR_RUNNING && motor_port_fake.enabled);
+    assert(motor_port_fake.disables == 1U);
+
+    assert(mfoc_motor_Step(&motor) == MFOC_RESULT_OK);
+    assert(loop->delta == loop->target && loop->delta_frac == 0U);
+    assert(mfoc_comm_SweepReference(&sweep, &reference));
+    assert(reference.wBam32 == mfoc_motor_GetOpenLoopAngle(&motor).wBam32);
+    puts("Reverse sweep waits for the fractional ramp to settle");
+
     assert(mfoc_comm_SweepPoll(&sweep, motor_port_fake.time_ms, true, false,
         true) == MFOC_RESULT_OK);
     assert(sweep.phase == MFOC_COMM_WAIT_END && motor.state == MFOC_MOTOR_IDLE);

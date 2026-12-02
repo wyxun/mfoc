@@ -6,6 +6,16 @@
 
 本轮 v3 的观测器、启动与软件过流、双机虚拟电机及接线标定已做主机回放。新版 FIXED Flux、开启软件过流后的正常与故障拍仍需在两块板测写入和完整退出。使用 5562 的新 Hall 超时策略还需实测有速度指令但无边沿时的限流和退出。AT32 的有源短脉冲待逐拍 PWM 截止与独立关断保护验证后再开桥。下表保留原固件的实机数据。
 
+## ABI v3 软件验收
+
+| 对照 | 可复验结果 |
+| --- | --- |
+| 启动步长换算 | G431 Release 单独替换启动模块，FLOAT 和 FIXED 的代码段各减少 2420 B，Motor 采样 Step 的机器码、重定位及栈相同。FLOAT 按单精度计算后截断，FIXED 按 Q15 整数计算。 |
+| 虚拟电机 | O+M 主干上的 14 组配置覆盖 PRELOAD 0/1、有感限流、SMO、Flux 和 FLOAT EKF。两台模型按 A→B→A 正反向接管共 60 次，7～8 s 窗口最大电角 RMS 为 1.673°。在源码树与仓外包中运行 `make virtual-matrix CHECK=all` 可复验。 |
+| 标定接入 | 真实 Motor 与模拟 Port 覆盖中性首帧、分数斜坡反转、Break、PWM 拒写及停机失败后的独立关门。关闭标定时，FLOAT/FIXED × PRELOAD 0/1 的采样 Step 字节、重定位、栈和 Motor 大小均一致。G431 与 F413 的默认 FLOAT/FIXED Release HEX 逐字节一致。 |
+
+仓外构建和功能回归见[独立包脚本](../tests/scripts/check_standalone.ps1)和[标定回归](../tests/commissioning/run_tests.ps1)。[关标定对照](../tests/commissioning/check_off.ps1)可用第三步合入点 `22524f1` 的源码目录作为基线。
+
 ## 平台与闭环
 
 | 平台与电机 | 计划纳入基础闭环验收的配置 | 已有证据及范围 | 最终候选还需确认 |
