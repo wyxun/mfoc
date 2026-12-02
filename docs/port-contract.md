@@ -163,7 +163,7 @@ rc = mfoc_hall_Init(&next.hall, &hall_cfg, hz);
 if (rc != MFOC_RESULT_OK) { return rc; }
 ```
 
-**用下面三个函数替换模板中的同名实现。** 应用在启动有感闭环前先调用 `mfoc_motor_Run()` 消费首项。第一次取到的角度是该扇区中点，连续两条同向边沿后才有测得的速度。长时间静止也会超过上面的边沿超时窗口。[Hall 模块](modules/hall.md)
+**用下面三个函数替换模板中的同名实现。** 应用在启动有感闭环前先调用 `mfoc_motor_Run()` 消费首项。第一次取到的角度是该扇区中点，连续两条同向边沿后才有测得的速度。长时间静止跨过边沿超时窗口时，默认在当前扇区保持角度并报告零速。[Hall 模块](modules/hall.md)
 
 ```c
 mfoc_result_t mfoc_port_position_run(void)

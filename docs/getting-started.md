@@ -12,7 +12,7 @@ make virtual NUMERIC=FIXED
 ```
 
 示例模拟功率级、电流采样和已提交 PWM。第二条命令会完成模拟 Rs
-辨识。两个 `virtual` 命令用简化 PMSM 验证电流闭环正反转。
+辨识。两个 `virtual` 命令用 dq-RK4 电机模型验证正负电流阶跃。
 可选反馈和编译组合见 [主机示例说明](../examples/host_sim/README.md)。
 
 ## 接入自己的功率板

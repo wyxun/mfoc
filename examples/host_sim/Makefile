@@ -57,7 +57,7 @@ ifeq ($(OS),Windows_NT)
 endif
 
 FEATURES = $(POSITION)$(SMO)$(HFI)$(FLUX)$(EKF)
-PROFILE = $(NUMERIC)-$(BACKEND)-$(FEATURES)-id$(IDENTIFY)-$(TRIG)-model$(MODEL_UPDATE)-pre$(PRELOAD)-oc$(OVERCURRENT)
+PROFILE = $(NUMERIC)-$(BACKEND)-$(FEATURES)-id$(IDENTIFY)-$(TRIG)-model$(MODEL_UPDATE)-pre$(PRELOAD)-oc$(OVERCURRENT)$(if $(filter 1,$(mfoc_comm_selected)),-comm1)
 PROGRAM = build/replay-$(PROFILE)$(EXEEXT)
 VIRTUAL_PROGRAM = build/virtual-$(PROFILE)$(EXEEXT)
 REGRESSION_PROGRAM = build/test-virtual-$(PROFILE)$(EXEEXT)

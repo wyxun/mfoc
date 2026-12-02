@@ -4,12 +4,12 @@ Encoder 把带时间戳的单圈机械角换算为本控制拍的电角度和电
 
 ## 选择编码器闭环
 
-两个编译选项分别决定是否采集物理位置，以及 Feedback 采用哪一路角速。G431 的物理位置源是编码器。[反馈配置](../../mfoc_config.h)
+两个编译选项分别决定是否采集物理位置，以及 Feedback 采用哪一路角速。G431 的物理位置源是编码器。使用 SMO 时还须启用 `MFOC_FEEDBACK_ENABLE_SMO`；如需在 SMO 控制拍旁读编码器，设置 `MFOC_FEEDBACK_OBSERVE_POSITION=1`。[反馈配置](../../mfoc_config.h)
 
 | 使用方式 | `MFOC_FEEDBACK_ENABLE_POSITION` | `MFOC_FEEDBACK_BACKEND` | 常规闭环采用的角速 |
 | --- | --- | --- | --- |
 | 编码器闭环 | `1` | `MFOC_FEEDBACK_POSITION` | 编码器的电角度、电速度 |
-| 用编码器对照 SMO（当前默认） | `1` | `MFOC_FEEDBACK_SMO` | SMO 的估计值，编码器仍随前台采样 |
+| 用编码器对照 SMO | `1` | `MFOC_FEEDBACK_SMO` | SMO 的估计值，编码器仍随前台采样 |
 | 仅用 SMO | `0` | `MFOC_FEEDBACK_SMO` | SMO 的估计值，G431 裁掉编码器实例和位置服务 |
 
 ## 从一次采样到控制拍

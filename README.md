@@ -12,7 +12,7 @@ make -C examples/host_sim virtual NUMERIC=FIXED
 make -C examples/host_sim NUMERIC=FIXED BACKEND=POSITION IDENTIFY=1
 ```
 
-前两项使用理想逆变器和等电感虚拟电机，核对正反向电流环。第三项用电阻负载验证从 Motor 发起辨识到读取 Rs 结果的完整流程。[示例说明](examples/host_sim/README.md)
+前两项以 dq-RK4 电机模型回放正负电流阶跃，第三项用电阻负载验证 Rs 辨识。运行 `make -C examples/host_sim virtual-matrix` 可进一步核对双电机的 Hall、Encoder、无感接管和 PWM 延迟。[示例与场景命令](examples/host_sim/README.md)
 
 ## 在自己的 MCU 项目中使用
 
@@ -32,6 +32,7 @@ make -C examples/host_sim NUMERIC=FIXED BACKEND=POSITION IDENTIFY=1
 | 使用数学、PI 和调制 | [公共头文件](include/mfoc.h) · [PU 单位和数值范围](docs/numeric-contract.md) |
 | 配置电机、启动接管和辨识 | [Motor 公共接口](motor/include/mfoc_motor.h) · [框架与单拍数据流](docs/framework.md) |
 | 选择控制角和反馈 | [Feedback](docs/modules/feedback.md) · [Encoder](docs/modules/encoder.md) · [Hall](docs/modules/hall.md) · [Flux](docs/modules/flux.md) · [SMO](docs/modules/smo.md) |
+| 调试新电机的相线、电流极性与位置传感器 | [电流脉冲](commissioning/include/mfoc_comm_pulse.h) · [Hall](commissioning/include/mfoc_comm_hall.h) · [Encoder](commissioning/include/mfoc_comm_encoder.h) · [适用范围](docs/support-matrix.md) |
 | 增加板级实现和观测器 | [Port 目录](port/README.md) · [扩展指南](docs/extension-guide.md) |
 | 运行回归与核对发布包 | [主机回归入口](tests/scripts/run_tests.ps1) · [交付核对](docs/release-v1-checklist.md) · [变更记录](CHANGELOG.md) |
 

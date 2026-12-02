@@ -11,6 +11,9 @@
 #include "mfoc_feedback.h"
 #include "mfoc_openloop.h"
 #include "mfoc_sensorless_start.h"
+#if MFOC_COMMISSIONING_ENABLE
+#include "mfoc_comm_pulse.h"
+#endif
 #if MFOC_IDENTIFICATION_ENABLE
 #include "mfoc_identification.h"
 #endif
@@ -183,6 +186,11 @@ mfoc_result_t mfoc_motor_ApplyModel(mfoc_motor_t *motor,
  * or enable PWM trips the motor. Port Init must already have succeeded.
  * Call in foreground; no bus read or angle acquisition occurs here. */
 mfoc_result_t mfoc_motor_Start(mfoc_motor_t *motor);
+#if MFOC_COMMISSIONING_ENABLE
+/** @brief Open a reserved power stage for one witnessed pulse level. */
+mfoc_result_t mfoc_motor_StartCommissioning(mfoc_motor_t *motor,
+                                           mfoc_comm_pulse_t *pulse);
+#endif
 
 #if MFOC_IDENTIFICATION_ENABLE
 /** @brief Start a Motor-owned, foreground-polled identification from IDLE.

@@ -4,18 +4,18 @@ Motor 在需要反馈的控制拍调用 `mfoc_feedback_Step()`。调用成功时
 
 ## 选择反馈源
 
-`MFOC_FEEDBACK_ENABLE_*` 决定编入哪些位置源。每次调用 Step，Feedback 读取已启用的物理位置，并根据输入推进或复位本拍运行的观测器。Motor 在本次启动前另行确定 HFI 许可。`MFOC_FEEDBACK_BACKEND` 从中指定唯一的角速输出。其他观测器可用于影子观察，主反馈失效时没有自动替补。编译开关会改变实例布局，各编译单元须使用相同配置。[配置定义](../../mfoc_config.h) · [输出选择实现](../../motor/src/mfoc_feedback.c)
+`MFOC_FEEDBACK_ENABLE_*` 决定编入哪些位置源。每次调用 Step，Feedback 在 POSITION 主控或启用 `MFOC_FEEDBACK_OBSERVE_POSITION` 时读取已编入的物理位置，并根据输入推进或复位本拍运行的观测器。Motor 在本次启动前另行确定 HFI 许可。`MFOC_FEEDBACK_BACKEND` 从中指定唯一的角速输出。其他观测器可用于影子观察，主反馈失效时没有自动替补。编译开关会改变实例布局，各编译单元须使用相同配置。[配置定义](../../mfoc_config.h) · [输出选择实现](../../motor/src/mfoc_feedback.c)
 
 | 选中的 backend | 本拍发布条件 | 角速来源 |
 | --- | --- | --- |
 | `MFOC_FEEDBACK_POSITION` | `mfoc_port_position()` 返回 `OK`，失败则原样返回 Port 状态 | 板级提供者。G431 使用 [Encoder](encoder.md)，霍尔板可接 [Hall](hall.md) |
-| `MFOC_FEEDBACK_SMO` | 模型输入齐全，反电势矢量非零，且已有非零的窗口速度 | [SMO 滑模观测器](smo.md) |
+| `MFOC_FEEDBACK_SMO` | 模型输入齐全，反电势矢量非零且达到 `min_bemf`，并已有非零的窗口速度 | [SMO 滑模观测器](smo.md) |
 | `MFOC_FEEDBACK_FLUX` | 模型输入齐全，校正后的转子磁链矢量非零；允许估算速度为零 | [Flux 非线性磁链观测器](flux.md) |
 | `MFOC_FEEDBACK_EKF` | 模型输入齐全且叶子输出 `valid`，仅支持 FLOAT | EKF 后验估计 |
 | `MFOC_FEEDBACK_HFI` | 获准注入、有本拍电流且未进入 `FAILED`，获取期间可返回 `OK` | HFI 输出，Motor 同时检查 `acquiring` |
 | `MFOC_FEEDBACK_NONE` | 始终返回 `MFOC_RESULT_INVALID_STATE` | 无公共角速，可在强拖时运行影子算法 |
 
-例如，要在编码器闭环下评估 Flux，启用 POSITION 与 FLUX，将 backend 设为 POSITION。即使启动首拍没有历史电压，编码器仍可给出本拍角速。Flux 随后在后台用相同的电流帧更新，诊断可读取 `motor.feedback.flux_output`。若反过来选 FLUX，编码器读数再新也不能代替无效的 Flux 输出。当前默认构建启用 POSITION 和 SMO，主反馈选 SMO。[反馈接线用例](../../tests/position/flux_test.c)
+例如，要在编码器闭环下评估 Flux，启用 POSITION 与 FLUX，将 backend 设为 POSITION。即使启动首拍没有历史电压，编码器仍可给出本拍角速。Flux 随后在后台用相同的电流帧更新，诊断可读取 `motor.feedback.flux_output`。若反过来选 FLUX，编码器读数再新也不能代替无效的 Flux 输出。库默认编入 POSITION 和 Flux，主反馈选 Flux，物理位置旁读默认关闭。[反馈接线用例](../../tests/position/flux_test.c)
 
 ## 一拍的输入与发布
 
@@ -27,14 +27,16 @@ mfoc_result_t mfoc_feedback_Step(mfoc_feedback_t *feedback,
 | 字段 | 单位与时刻 | 生产者与消费者 |
 | --- | --- | --- |
 | `input.i_ab_k` | 静止 αβ 电流，`I/Ibase`，采样时刻 k | Motor 读取新鲜三相帧，Clarke 变换后借给 Feedback |
-| `input.u_ab_previous` | 区间 [k−1, k) 的静止 αβ 模型电压，`V/Vbase` | 借用 Motor 上次成功提交 PWM 后保存的电压。无完整区间时传 NULL，成功提交中性 duty 后传非空零向量 |
+| `input.u_ab_previous` | 区间 [k−1, k) 的静止 αβ 模型电压，`V/Vbase` | Motor 按实际生效区间选择历史。无完整区间时传 NULL，成功提交中性 duty 后传非空零向量 |
 | `output.angle`、`output.speed` | 时刻 k 的 BAM32 电角度（一电周为 2³²）与有符号电速度 `ωe/ωbase` | 主反馈提供，Motor 用于角度选择、接管和速度环 |
 | `output.u_inject_ab` | 下一区间的静止 αβ 注入电压，`V/Vbase` | HFI 提出请求，Motor 随当前参考送入 Core 限幅与调制；关闭注入或仅运行诊断时为零 |
 | `output.acquiring` | 仅在启用 HFI 的构建中有此字段 | HFI 主反馈尚在获取时为真。Motor 使用本拍 HFI 估计角，令 dq 参考为零，冻结速度分频。Core 继续执行两轴电流 PI，在其电压上叠加载波 |
 
-Motor 用本次成功提交的三相 duty 和对应母线快照重建理想平均电压。常规闭环、辨识虚拟角以及辨识电压直出共用这一发布点。下一拍 Feedback 将这份只读电压交给观测器，包括 HFI。调用方从旧接口迁移时，应将 Core 输出指针替换为对应区间的 αβ 电压指针。模型电压未补偿死区和器件压降，台架对比时这两项会计入估算误差。[电压重建](../../control/src/mfoc_modulation.c) · [Motor 单拍顺序](../../motor/src/mfoc_motor.c)
+Motor 用本次成功提交的三相 duty 和对应母线快照重建理想平均电压。常规闭环、辨识虚拟角以及辨识电压直出共用这一发布点。采样拍 k 的 Feedback 使用 [k−1, k) 的电压。直接生效取第 k−1 拍提交的 duty，延迟一拍预装载取第 k−2 拍提交的 duty。调用方从旧接口迁移时，应将 Core 输出指针替换为对应区间的 αβ 电压指针。模型电压未补偿死区和器件压降，台架对比时这两项会计入估算误差。[电压重建](../../control/src/mfoc_modulation.c) · [Motor 单拍顺序](../../motor/src/mfoc_motor.c)
 
 **先看返回码，再读取输出。** `OK` 时上述字段一起发布。失败时调用方的整份 `output` 保留原值，即使某个影子观测器本拍已经更新。这个旧值不能当作本拍反馈。影子 HFI 的原始请求保存在 `hfi_output` 中。只计算诊断时，公共输出的注入向量为零。[HFI 通道用例](../../tests/position/hfi_channel_test.c)
+
+HFI 以八个已生效电压区间为一组。锁定后，轴辨识失败或相位残差超过阈值均计一个坏组。好组将计数归零；按默认整定，连续前两组保持有效预测，第三组锁存 `FAILED`。恢复采样或重启时沿用该实例的 HFI 整定。
 
 直接调用 Step 时，缺本拍电流或前拍电压会复位 SMO、Flux、EKF 的历史并清零各自缓存的输出。模型系数保留，恢复有效输入后从复位状态重新估算。POSITION 可独立工作；运行中的 HFI 缺电流时复位历史并清空输出。有电流且已获准注入时，可以在没有前拍电压的首拍发出载波。正常的 Motor 路径若读电流帧失败，会在调用 Feedback 前锁存 `SAMPLE` 故障。[缺帧与输出保留用例](../../tests/position/smo_feedback_test.c)
 
@@ -65,7 +67,7 @@ Motor 持有 `mfoc_feedback_t`，板级 Port 持有 Encoder 或 Hall。接入物
 
 ## 编码器和 SMO 的使用方
 
-下表按 G431 已编入 POSITION 和 SMO 的情况列出采样 ISR 的使用方。调用 Feedback 时会读一次 Port 电角度和速度；SMO 有前区间模型电压时推进，无历史时复位。[Feedback 选源](../../motor/src/mfoc_feedback.c) · G431 位置 Port（宿主工程 `peripheral/stm32g431/mfoc/mfoc_port.c`）
+下表按 G431 编入 POSITION 和 SMO 并启用角度对照的配置列出使用方。调用 Feedback 时读一次 Port 电角度和速度；SMO 有前区间模型电压时推进，无历史时复位。[Feedback 选源](../../motor/src/mfoc_feedback.c) · G431 位置 Port（宿主工程 `peripheral/stm32g431/mfoc/mfoc_port.c`）
 
 | 控制阶段 | 编码器角速 | SMO 角速 |
 | --- | --- | --- |
@@ -85,7 +87,7 @@ G431 的 FLOAT 角度波形使用本次 ADC 中断中 Feedback 读取的物理�
 纯固定角对齐和辨识期间，Motor 使用各自的角度或调制量，跳过 Feedback。强拖期间仍运行 Feedback，控制角取自 OpenLoop。无感启动则让选定观测器随强拖积累历史，由 Motor 完成以下接管。该入口支持 SMO、Flux 和 FLOAT 下的 EKF，要求关闭 HFI。[Motor 启动入口](../../motor/src/mfoc_motor.c)
 
 1. **RAMP。** 保持结束后按 OpenLoop 角加速，到目标速度才进入 ACQUIRE 并开始接管超时计时。
-2. **ACQUIRE，捕获前。** 观测器须返回 `OK`，强拖角与反馈角的最短角差须在捕获角窗内，且速度差不超过 `abs(speed_ref) × MFOC_START_SPEED_WINDOW`。例如当前配置下，目标为 0.5 PU 时，速度误差最多为 0.05 PU，角差最多为 10°。未满足时继续使用强拖角，直至捕获或超时。
+2. **ACQUIRE，捕获前。** 观测器须返回 `OK`，强拖角与反馈角的最短角差须在捕获角窗内，且速度差不超过 `abs(speed_ref) × 配置的速度窗比例`。例如默认配置下，目标为 0.5 PU 时，速度误差最多为 0.05 PU，角差最多为 10°。未满足时继续使用强拖角，直至捕获或超时。
 3. **捕获后。** 记录强拖角相对反馈角的偏移，逐拍将偏移缩至零。偏移归零后 Motor 使速度 PI 跟踪当前 q 轴参考并进入速度模式。速度在窗口内连续满足稳定时长后，退出启动状态。捕获后再丢反馈、接管超时或常规闭环丢反馈，都走 `MFOC_MOTOR_FAULT_FEEDBACK` 关断路径。[接管状态机](../../motor/src/mfoc_sensorless_start.c) · [默认窗口与时限配置](../../motor/include/mfoc_sensorless_start_config.h)
 
 ## 主机验证

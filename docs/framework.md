@@ -172,7 +172,7 @@ void          mfoc_X_Step(X_t *x, const mfoc_ab_t *i_k,
 
 ### 3.4 仲裁、影子观测与失败语义
 
-- 每次调用 Feedback 时，已编入的物理位置源提供本拍角速，已编入的模型观测器按输入更新或复位。HFI 还须有本次运行的许可。backend 决定发布哪一路角速。
+- 每次调用 Feedback 时，物理位置在作为主反馈或启用旁路读取时提供本拍角速，已编入的模型观测器按输入更新或复位。HFI 还须有本次运行的许可。backend 决定发布哪一路角速。
 - POSITION 须由 Port 返回 `OK`。SMO、Flux、EKF 须有模型输入且叶子输出 `valid`。HFI 须获准注入、有本拍电流且未进入 `FAILED`，获取位置时可带 `acquiring` 发布注入。所选后端未满足条件时，`mfoc_feedback_Step` 返回非 `OK`，调用方的整份 `output` 保留原值。
 - Motor 的处置按所处阶段不同，这是最容易读错的一处：
 
@@ -204,12 +204,12 @@ void          mfoc_X_Step(X_t *x, const mfoc_ab_t *i_k,
 | 算法 | 编译开关（默认） | 每拍入口 | 每拍输入 | 输出 | `valid` 的含义 | 前台服务 |
 | --- | --- | --- | --- | --- | --- | --- |
 | 物理位置（G431 为 Encoder） | `..._ENABLE_POSITION`（1） | Port → `mfoc_encoder_Step` | 已发布样本 + 当前 64 位 tick | angle、speed + 返回码 | 已有未过期样本 | Port 采样 → `mfoc_encoder_Update` |
-| SMO | `..._ENABLE_SMO`（1） | `mfoc_smo_Step` | `i[k]`、`u[k-1]` | angle、speed、bemf、valid | 反电势/速度非零 | 无 |
-| Flux | `..._ENABLE_FLUX`（0） | `mfoc_flux_Step` | `i[k]`、`u[k-1]` | angle、speed、valid | 磁链非零 | 无 |
+| SMO | `..._ENABLE_SMO`（0） | `mfoc_smo_Step` | `i[k]`、`u[k-1]` | angle、speed、bemf、valid | 速度非零，反电势非零且达到 `min_bemf` | 无 |
+| Flux | `..._ENABLE_FLUX`（1） | `mfoc_flux_Step` | `i[k]`、`u[k-1]` | angle、speed、valid | 磁链非零 | 无 |
 | HFI | `..._ENABLE_HFI`（0） | `mfoc_hfi_Step` | `i[k]`、`u[k-1]` 可为 NULL | angle、speed、`u_inject_ab`、valid | 载波已锁定（启用极性时含极性） | `HfiStart` 复位 |
 | EKF | `..._ENABLE_EKF`（0，仅 FLOAT） | `mfoc_ekf_Step` | `i[k]`、`u[k-1]` | angle、speed、valid | 后验速度/协方差合格 | 无 |
 
-缺省配置使用 SMO 作为 backend，同时开启物理位置。物理位置可用于影子观察；选择 `MFOC_FEEDBACK_POSITION` 后则用于控制，旧 ENCODER 宏名称保持兼容。
+缺省配置使用 Flux 作为 backend，同时编入物理位置。启用 `MFOC_FEEDBACK_OBSERVE_POSITION` 可旁读物理位置；选择 `MFOC_FEEDBACK_POSITION` 后则用于控制，旧 ENCODER 宏名称保持兼容。
 
 <a id="new-feedback-backend"></a>
 
@@ -279,11 +279,11 @@ Identification 是电机参数辨识模块，用受控激励测出 `Rs`、`Ld`�
 | `FLUX` | 自由空轴，已有 Rs/Ld/Lq | 缓慢旋转电流矢量，从电压、电流估算反电动势的相位和电速度。转子持续跟随且电流稳定后才采集磁链，按 Ld/Lq 的差异修正有载电流产生的磁链。 |
 | `INERTIA` | 自由空轴，另需已知磁链 | 在同一段正向转速范围内先制动再加速。用实测电流求两段平均电磁转矩，与观测到的速度变化求轴侧等效惯量。两次通过同一速度区间可抵消恒定阻力矩。 |
 
-Motor 开 PWM 前把实验电流上限压到本实例的 `i_max` 以内。采样用 `|iα| + |iβ|` 检查上限，默认 0.12 PU。任一实验越限时，当拍丢弃样本、直接提交三相 50% 中性占空比，下一次前台轮询关断 PWM。直压拍只发布实际提交的模型电压，`previous_core_output_valid` 为 false。转轴静止且已对齐是电感实验的机械前提，软件无法在零速仅靠反电动势确认转轴已固定。
+Motor 开 PWM 前把实验电流上限压到本实例的 `i_max` 以内。采样用 `|iα| + |iβ|` 检查上限，默认 0.12 PU。任一实验越限时丢弃本拍样本并锁存首次失败阶段和原因。预装载延迟为 1 时，Motor 当拍请求关桥；延迟为 0 时当拍提交中性 PWM，下一次前台服务请求关桥。直压拍只发布实际提交的模型电压，`previous_core_output_valid` 为 false。转轴静止且已对齐是电感实验的机械前提，软件无法在零速仅靠反电动势确认转轴已固定。
 
 旋转实验按 **200 电气 rad/s** 封顶，约为 31.83 电 Hz。Motor 的正 `speed_max` 更小时取较低值。速度估计每个反电动势观测窗更新一次；观测到越速即撤压。转子停转不能建立有效反电动势，程序在限定时间内退出。启动角仅用于施加激励。采样频率、电速度基值按编译时 profile 计算；使用另一电速度基值或显式指定不同强拖频率的 Motor 不能直接启动这三项带时间系数的实验。
 
-电感末个脉冲生效后排入中性输出，收齐末区间的电流样本再由前台求值。旋转锁定到采样的切换在同一 ISR 连续进行，最后一窗采满也当拍回中性。前台验算并停机后，用 `mfoc_identification_GetResult` 读取成功结果；如需应用，由调用方显式调用 `mfoc_motor_ApplyModel`。分别保存实测 Ld、Lq。已启用的观测器如只接受等电感模型，应用返回错误并保留原模型。实验中止、超时或失败不会覆盖调用方保存的结果；求值成功后如关 PWM 失败，结果仍可读取，Motor 单独锁存故障。
+电感末个脉冲生效后排入中性输出，收齐末区间的电流样本再由前台求值。旋转锁定到采样的切换在同一 ISR 连续进行，最后一窗采满也当拍回中性。前台验算并停机后，用 `mfoc_identification_GetResult` 读取成功结果；如需应用，由调用方显式调用 `mfoc_motor_ApplyModel`。分别保存实测 Ld、Lq。任一已启用观测器无法用实测模型生成系数时，应用返回错误并保留原模型。实验中止、超时或失败不会覆盖调用方保存的结果；求值成功后如关 PWM 失败，结果仍可读取，Motor 单独锁存故障。
 
 独立调度器可从 `mfoc_identification_Step` 的返回值直接取得本拍有效控制方式，异常时按中性直压路径输出。输入是本拍电流和上一已提交区间的模型电压。Rs 在缺电压时跳过采样，电感脉冲或旋转积分中途缺失区间则结束该轮。[软件回放与计算量](validation/2026-11-19-p09-identification.md)
 
@@ -321,7 +321,7 @@ Motor 在每个采样拍按以下顺序选定控制角和最终 dq 电流参考�
 | 5 | HFI 主反馈获取期 | HFI 当前估计角，`(0, 0)`；两个电流 PI 继续运行并叠加载波 | HFI 发布注入请求。速度 PI 与分频冻结 |
 | 6 | 正常闭环（含 HFI 锁定首拍） | 所选主反馈的角；电流模式用 `current_cmd`，速度模式用 `(0, speed_iq)` | 主反馈供控制，速度 PI 仅在分频到期时使用反馈速度 |
 
-ACQUIRE 捕获成功后，Motor 按 `MFOC_START_BLEND_TURNS_S` 将 `forced - observed` 的偏移量逐拍缩至零，随后用 `mfoc_pi_Track` 衔接速度环。速度连续处于窗口内满 `MFOC_START_STABLE_MS` 后，启动状态回到 NONE。[捕获判据与超时处置](modules/feedback.md#handover) · [默认接管参数](../motor/include/mfoc_sensorless_start_config.h)
+ACQUIRE 捕获成功后，Motor 按实例的 `blend_turns_per_sec` 将 `forced - observed` 的偏移量逐拍缩至零，随后用 `mfoc_pi_Track` 衔接速度环。速度连续处于窗口内满配置的 `stable_ms` 后，启动状态回到 NONE。[捕获判据与超时处置](modules/feedback.md#handover) · [默认接管参数](../motor/include/mfoc_sensorless_start_config.h)
 
 后续接入 MTPA 或弱磁时，参考生成放在 Motor 正常闭环选定电流命令或速度 PI 的 Iq 之后、向 Core 交付 `core_input.ref` 之前。在这里组合 Id 与 Iq 并施加电流约束。外部命令保存在 `current_cmd`，启动、获取和辨识各自使用表中的参考。[编码器与 SMO 的使用方](modules/feedback.md#feedback-consumers)
 
@@ -353,7 +353,7 @@ sequenceDiagram
 编号版（与代码一一对应）：
 
 1. `state != RUNNING` → 返回 `INVALID_STATE`，不读帧。
-2. 读新鲜三相帧，Clarke 成 `iαβ[k]`；读失败 → Trip(`SAMPLE`)。
+2. 读取新鲜三相帧，读失败触发 `SAMPLE`。编入软件过流时先查三相原始 PU 幅值，达到连续超限条件当拍 Trip；常规控制继续 Clarke 变换。
 3. 辨识激活则走 §5 分支，跳过 4–6 的常规控制，直接到 PWM 提交。
 4. （非纯对齐时）`mfoc_feedback_Step`：各模型使用 Motor 提供的 `uαβ[k-1]`，随后由 backend 选择本拍输出。
 5. 角度仲裁与参考选择：速度环每 `speed_divider` 拍执行一次。

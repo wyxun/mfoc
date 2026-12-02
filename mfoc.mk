@@ -6,7 +6,10 @@ MFOC_INCLUDE_DIRS = $(MFOC_ROOT) $(MFOC_ROOT)/include                          \
     $(MFOC_ROOT)/control/include $(MFOC_ROOT)/core/include                     \
     $(MFOC_ROOT)/motor/include $(MFOC_ROOT)/port/include                       \
     $(MFOC_ROOT)/position/include $(MFOC_ROOT)/identification/include
-MFOC_INCLUDES = $(addprefix -I,$(MFOC_INCLUDE_DIRS))
+MFOC_COMMISSIONING_ENABLE ?= 0
+mfoc_comm_selected := $(strip $(MFOC_COMMISSIONING_ENABLE))
+MFOC_INCLUDES = $(addprefix -I,$(MFOC_INCLUDE_DIRS)) \
+    -DMFOC_MAKE_COMMISSIONING=$(mfoc_comm_selected)
 
 ifneq ($(strip $(MFOC_MOTOR_CONFIG)),)
     # Keep the path in one argument, including spaces on Windows.
@@ -44,3 +47,14 @@ MFOC_SOURCES = $(MFOC_ROOT)/math/src/mfoc_numeric.c                             
     $(MFOC_ROOT)/position/src/mfoc_flux.c                                       \
     $(MFOC_ROOT)/position/src/mfoc_ekf.c                                        \
     $(MFOC_ROOT)/position/src/mfoc_hfi.c
+
+MFOC_INCLUDE_DIRS += $(MFOC_ROOT)/commissioning/include
+ifeq ($(mfoc_comm_selected),1)
+MFOC_SOURCES += $(MFOC_ROOT)/commissioning/src/mfoc_comm_current.c \
+    $(MFOC_ROOT)/commissioning/src/mfoc_comm_encoder.c \
+    $(MFOC_ROOT)/commissioning/src/mfoc_comm_hall.c \
+    $(MFOC_ROOT)/commissioning/src/mfoc_comm_pulse.c \
+    $(MFOC_ROOT)/commissioning/src/mfoc_comm_sweep.c
+else ifneq ($(mfoc_comm_selected),0)
+$(error MFOC_COMMISSIONING_ENABLE must be 0 or 1)
+endif

@@ -88,14 +88,14 @@ if ($VerifyPackage) {
     }
     foreach ($module in @('include', 'control', 'core', 'identification', 'math',
                            'motor', 'port/include', 'port/template', 'position',
-                           'docs', 'tests', 'tools')) {
+                           'commissioning', 'docs', 'tests', 'tools')) {
         $source = Join-Path $library $module
         $extensions = if ($module -eq 'docs') {
             @('.md')
         } elseif ($module -eq 'tools') {
             @('.py')
         } elseif ($module -eq 'tests') {
-            @('.c', '.h', '.ps1', '.py')
+            @('.c', '.h', '.ps1', '.py', '.md')
         } else {
             @('.c', '.h', '.inc')
         }
@@ -221,7 +221,7 @@ try {
                          'IDENTIFY', 'MODEL_UPDATE', 'TRIG',
                          'PRELOAD', 'OVERCURRENT', 'SCENARIO', 'CSV', 'CHECK',
                          'REGRESSION_ARGS',
-                         'MFOC_MOTOR_CONFIG')) {
+                         'MFOC_MOTOR_CONFIG', 'MFOC_COMMISSIONING_ENABLE')) {
         $environment[$name] = [Environment]::GetEnvironmentVariable($name)
         Remove-Item -LiteralPath "Env:$name" -ErrorAction SilentlyContinue
     }
@@ -288,6 +288,8 @@ try {
         Test-Replay -Options @('NUMERIC=FIXED', 'TRIG=LIBM') `
             -ExpectedError 'Fixed mfoc requires LUT or direct MFOC trig binding'
         & (Join-Path $PSScriptRoot 'run_abi_tests.ps1') -LibraryRoot $copy
+        & (Join-Path $copy 'tests/commissioning/check_make.ps1')
+        & (Join-Path $copy 'tests/commissioning/run_tests.ps1')
     }
     if ($VirtualMatrix) {
         & $make.Source --no-print-directory virtual-matrix CC=gcc MFOC_ROOT=../.. `

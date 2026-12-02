@@ -10,11 +10,36 @@
 #include "mfoc_identification_internal.h"
 #endif
 #include "mfoc_port.h"
+#if MFOC_COMMISSIONING_ENABLE
+#include <mfoc_port_comm.h>
+#endif
 #include "mfoc_transform.h"
 #include "mfoc_sensorless_start_config.h"
 #include "mfoc_modulation.h"
 #include <stddef.h>
 #include <string.h>
+
+/* The bound Port distinguishes the owner's reservation from a different
+ * Motor's stage. With commissioning disabled there is no shared arbiter. */
+static inline bool _mfoc_motor_StageReserved(const mfoc_motor_t *motor)
+{
+#if MFOC_COMMISSIONING_ENABLE
+    return mfoc_port_commissioning_guard(motor) != MFOC_COMM_GATE_FREE;
+#else
+    (void)motor;
+    return false;
+#endif
+}
+
+static inline bool _mfoc_motor_ForeignStage(const mfoc_motor_t *motor)
+{
+#if MFOC_COMMISSIONING_ENABLE
+    return mfoc_port_commissioning_guard(motor) == MFOC_COMM_GATE_OTHER;
+#else
+    (void)motor;
+    return false;
+#endif
+}
 
 /** @brief Compare a caller-validated finite vector without sqrt.
  * @param x First axis. @param y Second axis. @param limit Positive radius.
@@ -130,6 +155,7 @@ mfoc_result_t mfoc_motor_Init(mfoc_motor_t *motor,
         .electrical_speed_base_hz = cfg->electrical_speed_base_hz,
         .pole_pairs = p->pole_pairs,
     };
+    if (_mfoc_motor_StageReserved(motor)) { return MFOC_RESULT_INVALID_STATE; }
     rc = mfoc_port_init(&port_cfg);
     if (rc != MFOC_RESULT_OK) { return rc; }
     uint32_t tick_hz = mfoc_port_tick_frequency();
@@ -205,19 +231,39 @@ static mfoc_result_t _mfoc_motor_StartPwm(mfoc_motor_t *motor)
     return MFOC_RESULT_OK;
 }
 
+#if MFOC_COMMISSIONING_ENABLE
+/* The Port publishes ownership and arms its independent shutdown before
+ * pwm_start can let the first control IRQ preempt this foreground call. */
+static mfoc_result_t _mfoc_motor_ClaimPwm(mfoc_motor_t *motor,
+                                         mfoc_comm_pulse_t *pulse)
+{
+    mfoc_result_t rc = mfoc_port_commissioning_claim(motor, pulse);
+    if (rc != MFOC_RESULT_OK) { return rc; }
+    rc = _mfoc_motor_StartPwm(motor);
+    if (rc == MFOC_RESULT_OK && pulse &&
+        mfoc_port_commissioning_fault(motor) != MFOC_COMM_NO_ABORT) {
+        return _mfoc_motor_Fail(motor, MFOC_MOTOR_FAULT_EXTERNAL, MFOC_RESULT_SAFETY);
+    }
+    return rc;
+}
+#else
+#define _mfoc_motor_ClaimPwm(motor, pulse) _mfoc_motor_StartPwm(motor)
+#endif
+
 /** @brief An existing hold or identification owns the next startup. */
 static inline bool _mfoc_motor_OutputReserved(const mfoc_motor_t *motor)
 {
 #if MFOC_IDENTIFICATION_ENABLE
     if (mfoc_identification_OwnsControl(&motor->identification)) { return true; }
 #endif
-    return motor->hold_active;
+    return motor->hold_active || _mfoc_motor_StageReserved(motor);
 }
 
 /** @brief Start with the HFI policy for the owner of this run. */
 mfoc_result_t mfoc_motor_Start(mfoc_motor_t *motor)
 {
-    if (motor->state != MFOC_MOTOR_IDLE || motor->faults != 0U) {
+    if (motor->state != MFOC_MOTOR_IDLE || motor->faults != 0U ||
+        _mfoc_motor_StageReserved(motor)) {
         return MFOC_RESULT_INVALID_STATE;
     }
 #if MFOC_IDENTIFICATION_ENABLE
@@ -247,14 +293,35 @@ mfoc_result_t mfoc_motor_Start(mfoc_motor_t *motor)
     /* Align and forced rotation both start in their fixed-angle hold. */
     mfoc_feedback_PrepareHfi(&motor->feedback, !_mfoc_motor_OutputReserved(motor));
 #endif
-    return _mfoc_motor_StartPwm(motor);
+    return _mfoc_motor_ClaimPwm(motor, NULL);
 }
+
+#if MFOC_COMMISSIONING_ENABLE
+mfoc_result_t mfoc_motor_StartCommissioning(mfoc_motor_t *motor,
+                                           mfoc_comm_pulse_t *pulse)
+{
+    if (!motor || !pulse) { return MFOC_RESULT_NULL; }
+    if (motor->state != MFOC_MOTOR_IDLE || motor->faults || motor->hold_active ||
+        motor->openloop_active || motor->sensorless_start.state != MFOC_SENSORLESS_START_NONE ||
+        pulse->state != MFOC_COMM_COOL || !pulse->gates_closed || pulse->stop_failed ||
+        mfoc_port_commissioning_guard(motor) != MFOC_COMM_GATE_RESERVED) {
+        return MFOC_RESULT_INVALID_STATE;
+    }
+#if MFOC_IDENTIFICATION_ENABLE
+    if (mfoc_identification_OwnsControl(&motor->identification)) {
+        return MFOC_RESULT_INVALID_STATE;
+    }
+#endif
+    return _mfoc_motor_ClaimPwm(motor, pulse);
+}
+#endif
 
 /** @brief Immediately latch fault and request shutdown, including repeats.
  * @param motor Instance. @param faults Nonzero cause bits.
  * @return Physical shutdown status. */
 mfoc_result_t mfoc_motor_Trip(mfoc_motor_t *motor, uint32_t faults)
 {
+    if (_mfoc_motor_ForeignStage(motor)) { return MFOC_RESULT_INVALID_STATE; }
     /* Close the Step gate before updating the shared fault latch/history. */
     motor->state = MFOC_MOTOR_FAULT;
     motor->faults |= faults;
@@ -264,6 +331,15 @@ mfoc_result_t mfoc_motor_Trip(mfoc_motor_t *motor, uint32_t faults)
     motor->openloop_active = false;
     mfoc_openloop_Reset(&motor->openloop, (mfoc_angle_t){0U});
     mfoc_result_t rc = mfoc_port_pwm_stop();
+#if MFOC_COMMISSIONING_ENABLE
+    mfoc_comm_abort_t cause = (faults & MFOC_MOTOR_FAULT_OVERCURRENT) ?
+        MFOC_COMM_OVERCURRENT : (faults & MFOC_MOTOR_FAULT_SAMPLE) ?
+        MFOC_COMM_SAMPLE : MFOC_COMM_PORT_FAULT;
+    if (mfoc_port_commissioning_fault(motor) != MFOC_COMM_NO_ABORT) {
+        motor->faults |= MFOC_MOTOR_FAULT_EXTERNAL;
+    }
+    rc = mfoc_port_commissioning_closed(motor, cause, rc);
+#endif
     if (rc != MFOC_RESULT_OK) {
         motor->faults |= MFOC_MOTOR_FAULT_PWM;
     }
@@ -285,22 +361,41 @@ static void _mfoc_motor_ResetCommands(mfoc_motor_t *motor)
 
 /** @brief Stop PWM and reset control while preserving fault history.
  * @param motor Instance. @return Shutdown or reset status. */
+#if MFOC_COMMISSIONING_ENABLE
+static mfoc_result_t _mfoc_motor_Close(mfoc_motor_t *motor, mfoc_comm_abort_t reason)
+#else
 mfoc_result_t mfoc_motor_Stop(mfoc_motor_t *motor)
+#endif
 {
     if (motor == NULL) { return MFOC_RESULT_NULL; }
-    if (motor->state == MFOC_MOTOR_UNINITIALIZED) {
+    if (motor->state == MFOC_MOTOR_UNINITIALIZED || _mfoc_motor_ForeignStage(motor)) {
         return MFOC_RESULT_INVALID_STATE;
     }
     /* Prevent a preempting control ISR from entering Core during reset. */
     motor->state = motor->faults != 0U ?
         MFOC_MOTOR_FAULT : MFOC_MOTOR_IDLE;
+#if MFOC_COMMISSIONING_ENABLE
+    mfoc_comm_pulse_t *pulse = mfoc_port_commissioning_active(motor);
+#endif
     mfoc_result_t rc = mfoc_port_pwm_stop();
+#if MFOC_COMMISSIONING_ENABLE
+    rc = mfoc_port_commissioning_closed(motor, reason, rc);
+#endif
 #if MFOC_IDENTIFICATION_ENABLE
     mfoc_identification_Stop(&motor->identification);
 #endif
     _mfoc_motor_ResetCommands(motor);
     mfoc_result_t reset = mfoc_core_Reset(&motor->core);
     if (rc != MFOC_RESULT_OK) { motor->faults |= MFOC_MOTOR_FAULT_PWM; }
+#if MFOC_COMMISSIONING_ENABLE
+    /* Break or the independent deadline can preempt a normal close. */
+    mfoc_comm_abort_t cause = mfoc_port_commissioning_fault(motor);
+    if (cause != MFOC_COMM_NO_ABORT) {
+        if (pulse) { mfoc_comm_PulseAbort(pulse, cause); }
+        motor->faults |= MFOC_MOTOR_FAULT_EXTERNAL;
+        if (rc == MFOC_RESULT_OK) { rc = MFOC_RESULT_SAFETY; }
+    }
+#endif
     if (reset != MFOC_RESULT_OK) {
         motor->faults |= MFOC_MOTOR_FAULT_MATH;
         if (rc == MFOC_RESULT_OK) { rc = reset; }
@@ -315,13 +410,20 @@ mfoc_result_t mfoc_motor_Stop(mfoc_motor_t *motor)
     return rc;
 }
 
+#if MFOC_COMMISSIONING_ENABLE
+mfoc_result_t mfoc_motor_Stop(mfoc_motor_t *motor)
+{
+    return _mfoc_motor_Close(motor, MFOC_COMM_CANCELLED);
+}
+#endif
+
 /** @brief Recover software state after physical shutdown.
  * @param motor Instance. @return Recovery status. */
 mfoc_result_t mfoc_motor_ClearFault(mfoc_motor_t *motor)
 {
     if (motor == NULL) { return MFOC_RESULT_NULL; }
     mfoc_result_t rc = MFOC_RESULT_INVALID_STATE;
-    if (motor->state == MFOC_MOTOR_FAULT) {
+    if (motor->state == MFOC_MOTOR_FAULT && !_mfoc_motor_StageReserved(motor)) {
 #if MFOC_MOTOR_SW_OVERCURRENT_ENABLE
         motor->i_fault_count = 0U;
 #endif
@@ -329,6 +431,9 @@ mfoc_result_t mfoc_motor_ClearFault(mfoc_motor_t *motor)
         mfoc_identification_Stop(&motor->identification);
 #endif
         rc = mfoc_port_pwm_stop();
+#if MFOC_COMMISSIONING_ENABLE
+        rc = mfoc_port_commissioning_closed(motor, MFOC_COMM_NO_ABORT, rc);
+#endif
         if (rc != MFOC_RESULT_OK) {
             motor->faults |= MFOC_MOTOR_FAULT_PWM;
         }
@@ -551,7 +656,7 @@ mfoc_result_t mfoc_motor_HfiStart(mfoc_motor_t *motor)
     motor->current_cmd = (mfoc_dq_t){0};
     mfoc_openloop_Reset(&motor->openloop, (mfoc_angle_t){0U});
     motor->mode = MFOC_MOTOR_MODE_CURRENT;
-    return _mfoc_motor_StartPwm(motor);
+    return _mfoc_motor_ClaimPwm(motor, NULL);
 #endif
 }
 
@@ -798,6 +903,56 @@ static inline mfoc_result_t _mfoc_motor_CheckOvercurrent(mfoc_motor_t *motor,
     return MFOC_RESULT_OK;
 }
 
+static inline mfoc_result_t _mfoc_motor_CommitPwm(mfoc_motor_t *motor,
+                                                 const mfoc_uvw_t *duty)
+{
+    mfoc_result_t rc = mfoc_port_pwm(duty);
+    return rc == MFOC_RESULT_OK ? rc : _mfoc_motor_Fail(motor, MFOC_MOTOR_FAULT_PWM, rc);
+}
+
+#if MFOC_COMMISSIONING_ENABLE
+static inline mfoc_result_t _mfoc_motor_CommStep(mfoc_motor_t *motor,
+    mfoc_comm_pulse_t *pulse, const mfoc_uvw_t *current)
+{
+    mfoc_uvw_t duty;
+    mfoc_comm_action_t action = mfoc_comm_PulseStep(pulse, current, &duty);
+    if (action == MFOC_COMM_CLOSE) { return _mfoc_motor_Close(motor, MFOC_COMM_NO_ABORT); }
+    if (action == MFOC_COMM_TRIP) {
+        uint32_t fault = pulse->reason == MFOC_COMM_OVERCURRENT ?
+            MFOC_MOTOR_FAULT_OVERCURRENT : MFOC_MOTOR_FAULT_EXTERNAL;
+        return _mfoc_motor_Fail(motor, fault, MFOC_RESULT_SAFETY);
+    }
+    return _mfoc_motor_CommitPwm(motor, &duty);
+}
+#endif
+
+/* Consume a protected or diagnostic frame before normal control. The
+ * sample result travels with the frame so a prior board latch wins. */
+static inline bool _mfoc_motor_ConsumeFrame(mfoc_motor_t *motor,
+    const mfoc_uvw_t *current, mfoc_result_t *rc)
+{
+#if MFOC_COMMISSIONING_ENABLE
+    mfoc_comm_pulse_t *pulse = mfoc_port_commissioning_active(motor);
+    if (mfoc_port_commissioning_fault(motor) != MFOC_COMM_NO_ABORT) {
+        *rc = _mfoc_motor_Fail(motor, MFOC_MOTOR_FAULT_EXTERNAL, MFOC_RESULT_SAFETY);
+        return true;
+    }
+#endif
+    if (*rc != MFOC_RESULT_OK) {
+        *rc = _mfoc_motor_Fail(motor, MFOC_MOTOR_FAULT_SAMPLE, *rc);
+        return true;
+    }
+    *rc = _mfoc_motor_CheckOvercurrent(motor, current);
+    if (*rc != MFOC_RESULT_OK) { return true; }
+#if MFOC_COMMISSIONING_ENABLE
+    if (pulse) {
+        *rc = _mfoc_motor_CommStep(motor, pulse, current);
+        return true;
+    }
+#endif
+    return false;
+}
+
 /** @brief Sample current, execute control, and submit the resulting PWM.
  * @param motor Initialized instance. @return Sampling/control/PWM status.
  * @note Feedback and identification consume i[k] and the voltage over
@@ -811,11 +966,7 @@ mfoc_result_t mfoc_motor_Step(mfoc_motor_t *motor)
     }
     mfoc_uvw_t current;
     mfoc_result_t rc = mfoc_port_current(&current);
-    if (rc != MFOC_RESULT_OK) {
-        return _mfoc_motor_Fail(motor, MFOC_MOTOR_FAULT_SAMPLE, rc);
-    }
-    rc = _mfoc_motor_CheckOvercurrent(motor, &current);
-    if (rc != MFOC_RESULT_OK) { return rc; }
+    if (_mfoc_motor_ConsumeFrame(motor, &current, &rc)) { return rc; }
     mfoc_core_input_t core_input;
     mfoc_clarke(current.qU, current.qV, current.qW, &core_input.i);
 
@@ -887,10 +1038,8 @@ mfoc_result_t mfoc_motor_Step(mfoc_motor_t *motor)
         }
         mfoc_core_Step(&motor->core, &core_input, &output);
     }
-    rc = mfoc_port_pwm(&output.duty);
-    if (rc != MFOC_RESULT_OK) {
-        return _mfoc_motor_Fail(motor, MFOC_MOTOR_FAULT_PWM, rc);
-    }
+    rc = _mfoc_motor_CommitPwm(motor, &output.duty);
+    if (rc != MFOC_RESULT_OK) { return rc; }
 #if MFOC_PWM_PRELOAD_DELAY
     /* The Port accepted this write in the current frame. The previous
      * preload is active now and will finish at the next sample. Convert
