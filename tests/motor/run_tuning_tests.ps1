@@ -1,4 +1,5 @@
 # Focused build profiles for M-1 through M-7. Each driver runs FLOAT and FIXED.
+param([switch]$ObserverIntegrated)
 $ErrorActionPreference = 'Stop'
 $drivers = Join-Path $PSScriptRoot '../scripts'
 $core = Join-Path $drivers 'run_core_tests.ps1'
@@ -11,6 +12,8 @@ $overcurrent = '-DMFOC_MOTOR_SW_OVERCURRENT_ENABLE=1'
 & $core -Tests motor_overcurrent -Identify 1 -PwmPreloadDelay -ExtraArguments @(
     $overcurrent, '-DMFOC_PORT_IRQ_DURING_START=1')
 & $core -Tests openloop
+$modelArguments = if ($ObserverIntegrated) { @('-DMFOC_TEST_INTEGRATED_OBSERVER=1') } else { @() }
+& $core -Tests motor_model_update -ExtraArguments $modelArguments
 & $core -Tests motor_handover -Hfi 0 -Backend 2 -PwmPreloadDelay -SmoStaggerSpeedPi
 & $core @plant -Backend 2 -PwmPreloadDelay -ExtraArguments '-DMFOC_TEST_SENSORLESS_PLANT=1'
 

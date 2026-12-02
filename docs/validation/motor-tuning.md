@@ -34,4 +34,4 @@ FLOAT 用单精度分解指数再恢复结果，以容纳最终可表示的极�
 
 ## 复验入口
 
-[M 专项脚本](../../tests/motor/run_tuning_tests.ps1) 覆盖两种数值后端的保护、对齐、极慢斜坡、独立电机接管、低阻全链路、带摩擦的惯量模型、首次诊断与 RL 离线 PI。共用全套脚本另覆盖观察器、独立包和 ABI。第四合入的时序和板级归属采用 `a0f049b` 的[短脉冲与 Motor 的接入契约](../../tests/commissioning/motor-hook.md)。
+[M 专项脚本](../../tests/motor/run_tuning_tests.ps1) 覆盖两种数值后端的保护、对齐、极慢斜坡、独立电机接管、低阻全链路、带摩擦的惯量模型、首次诊断与 RL 离线 PI。O+M 组合加 `-ObserverIntegrated`，强制验证 FIXED 的 0.001 PU 磁链可经真实 Flux 和 Motor 接受。另一个模型在 SMO 成功后被 Flux 拒绝，查验整实例回滚。共用全套脚本另覆盖观察器、独立包和 ABI。第四合入的时序和板级归属采用 `a0f049b` 的[短脉冲与 Motor 的接入契约](../../tests/commissioning/motor-hook.md)。
