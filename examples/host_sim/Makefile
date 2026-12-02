@@ -17,6 +17,12 @@ EKF ?= $(if $(filter EKF,$(BACKEND)),1,0)
 IDENTIFY ?= 0
 TRIG ?= LUT
 MODEL_UPDATE ?= 0
+PRELOAD ?= 0
+OVERCURRENT ?= 0
+SCENARIO ?= current
+CSV ?=
+CHECK ?= all
+REGRESSION_ARGS ?=
 
 ifeq ($(filter NONE POSITION SMO HFI FLUX EKF,$(BACKEND)),)
     $(error Unknown BACKEND: $(BACKEND))
@@ -25,7 +31,16 @@ ifeq ($(filter LUT LIBM EXTERNAL,$(TRIG)),)
     $(error Unknown TRIG: $(TRIG))
 endif
 
-CONFIG_FLAGS = -DMFOC_NUMERIC_$(NUMERIC)=1 \
+# Sensorless demonstrations expose only phase current and applied-voltage history.
+ifneq ($(filter virtual virtual-regression virtual-pair,$(MAKECMDGOALS)),)
+ifneq ($(filter SMO FLUX EKF,$(BACKEND)),)
+ifneq ($(POSITION)$(HFI),00)
+    $(error The sensorless virtual motor requires POSITION=0 and HFI=0)
+endif
+endif
+endif
+
+CONFIG_FLAGS = -DMFOC_PWM_PRELOAD_DELAY=$(PRELOAD) -DMFOC_MOTOR_SW_OVERCURRENT_ENABLE=$(OVERCURRENT) -DMFOC_NUMERIC_$(NUMERIC)=1 \
     -DMFOC_FEEDBACK_BACKEND=MFOC_FEEDBACK_$(BACKEND) \
     -DMFOC_FEEDBACK_ENABLE_POSITION=$(POSITION) \
     -DMFOC_FEEDBACK_ENABLE_SMO=$(SMO) -DMFOC_FEEDBACK_ENABLE_HFI=$(HFI) \
@@ -42,9 +57,12 @@ ifeq ($(OS),Windows_NT)
 endif
 
 FEATURES = $(POSITION)$(SMO)$(HFI)$(FLUX)$(EKF)
-PROFILE = $(NUMERIC)-$(BACKEND)-$(FEATURES)-id$(IDENTIFY)-$(TRIG)-model$(MODEL_UPDATE)
+PROFILE = $(NUMERIC)-$(BACKEND)-$(FEATURES)-id$(IDENTIFY)-$(TRIG)-model$(MODEL_UPDATE)-pre$(PRELOAD)-oc$(OVERCURRENT)
 PROGRAM = build/replay-$(PROFILE)$(EXEEXT)
 VIRTUAL_PROGRAM = build/virtual-$(PROFILE)$(EXEEXT)
+REGRESSION_PROGRAM = build/test-virtual-$(PROFILE)$(EXEEXT)
+REGRESSION_SOURCE = $(MFOC_ROOT)/tests/motor/virtual_motor_regression_test.c
+SIM_SOURCES = sim_pmsm.c $(MFOC_SOURCES)
 VIRTUAL_DEPS = build/virtual-$(PROFILE).d
 SOURCES = consumer.c $(MFOC_SOURCES)
 DEPS = build/replay-$(PROFILE).d
@@ -68,17 +86,41 @@ all: $(PROGRAM)
 run: $(PROGRAM)
 	./$(PROGRAM)
 
-.PHONY: virtual
+.PHONY: virtual virtual-regression virtual-pair virtual-matrix
 virtual: $(VIRTUAL_PROGRAM)
-	./$(VIRTUAL_PROGRAM)
+	./$(VIRTUAL_PROGRAM) "$(SCENARIO)" $(if $(CSV),"$(CSV)")
 
-$(VIRTUAL_PROGRAM): virtual_motor.c $(MFOC_SOURCES) $(CONFIG_STAMP) Makefile $(MFOC_ROOT)/mfoc.mk | build
-	$(CC) $(CPPFLAGS) $(CONFIG_FLAGS) $(CFLAGS) $(MFOC_INCLUDES) \
-	    virtual_motor.c $(MFOC_SOURCES) $(LDLIBS) -o $@
-	$(CC) $(CPPFLAGS) $(CONFIG_FLAGS) $(CFLAGS) $(MFOC_INCLUDES) \
-	    -MM -MP -MT "$@" virtual_motor.c $(MFOC_SOURCES) > "$(VIRTUAL_DEPS)"
+virtual-regression: $(REGRESSION_PROGRAM)
+	./$(REGRESSION_PROGRAM) "$(CHECK)" $(REGRESSION_ARGS)
 
--include $(DEPS) $(VIRTUAL_DEPS)
+# Both runs score their own truth; the second also checks the FLOAT measurements.
+virtual-pair:
+	$(MAKE) virtual-regression NUMERIC=FLOAT REGRESSION_ARGS="write build/float-$(BACKEND)-pre$(PRELOAD).txt"
+	$(MAKE) virtual-regression NUMERIC=FIXED REGRESSION_ARGS="compare build/float-$(BACKEND)-pre$(PRELOAD).txt"
+
+virtual-matrix:
+	$(MAKE) virtual-pair BACKEND=POSITION OVERCURRENT=1 PRELOAD=0
+	$(MAKE) virtual-pair BACKEND=SMO PRELOAD=0
+	$(MAKE) virtual-pair BACKEND=FLUX PRELOAD=0
+	$(MAKE) virtual-regression BACKEND=EKF NUMERIC=FLOAT PRELOAD=0
+	$(MAKE) virtual-pair BACKEND=POSITION OVERCURRENT=1 PRELOAD=1
+	$(MAKE) virtual-pair BACKEND=SMO PRELOAD=1
+	$(MAKE) virtual-pair BACKEND=FLUX PRELOAD=1
+	$(MAKE) virtual-regression BACKEND=EKF NUMERIC=FLOAT PRELOAD=1
+
+$(VIRTUAL_PROGRAM): virtual_motor.c $(SIM_SOURCES) $(CONFIG_STAMP) Makefile $(MFOC_ROOT)/mfoc.mk | build
+	$(CC) $(CPPFLAGS) $(CONFIG_FLAGS) $(CFLAGS) $(MFOC_INCLUDES) \
+	    virtual_motor.c $(SIM_SOURCES) $(LDLIBS) -o $@
+	$(CC) $(CPPFLAGS) $(CONFIG_FLAGS) $(CFLAGS) $(MFOC_INCLUDES) \
+	    -MM -MP -MT "$@" virtual_motor.c $(SIM_SOURCES) > "$(VIRTUAL_DEPS)"
+
+$(REGRESSION_PROGRAM): $(REGRESSION_SOURCE) virtual_motor.c $(SIM_SOURCES) $(CONFIG_STAMP) Makefile $(MFOC_ROOT)/mfoc.mk | build
+	$(CC) $(CPPFLAGS) $(CONFIG_FLAGS) $(CFLAGS) $(MFOC_INCLUDES) \
+	    $(REGRESSION_SOURCE) $(SIM_SOURCES) $(LDLIBS) -o $@
+	$(CC) $(CPPFLAGS) $(CONFIG_FLAGS) $(CFLAGS) $(MFOC_INCLUDES) \
+	    -MM -MP -MT "$@" $(REGRESSION_SOURCE) $(SIM_SOURCES) > "$@.d"
+
+-include $(DEPS) $(VIRTUAL_DEPS) $(REGRESSION_PROGRAM).d
 
 $(PROGRAM): $(SOURCES) $(CONFIG_STAMP) Makefile $(MFOC_ROOT)/mfoc.mk | build
 	$(CC) $(CPPFLAGS) $(CONFIG_FLAGS) $(CFLAGS) $(MFOC_INCLUDES) \
