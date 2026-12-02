@@ -37,7 +37,7 @@ typedef struct {
 typedef struct {
     mfoc_scalar_t dt;         /* omega_base / sample_hz. */
     mfoc_scalar_t rs_dt;      /* rs * dt. */
-    mfoc_scalar_t ls;         /* ld == lq, L/Lbase. */
+    mfoc_scalar_t ls;         /* Equivalent (Ld + Lq) / (2 * Lbase). */
     mfoc_scalar_t flux_sq;    /* (psi_pm / psi_base)^2. */
     mfoc_scalar_t gain_dt;    /* gain * dt. */
     mfoc_scalar_t pll_kp;     /* cfg.pll_kp / model.flux. */
@@ -58,6 +58,21 @@ typedef struct {
     mfoc_ab_t psi_s;          /* Stator flux / psi_base. */
     mfoc_scalar_t pll_i;      /* PLL integral, electrical speed PU. */
     mfoc_angle_t angle;       /* PLL prediction for the next sample. */
+#if defined(MFOC_NUMERIC_FIXED)
+    struct {
+        int64_t flux_sq;      /* Q30 squared magnitude. */
+        /* Q24 coefficients. dt selects the scale for both voltage terms.
+         * A zero selector uses the corresponding Q15 coefficient(s). */
+        int32_t dt;
+        int32_t rs_dt;
+        int32_t gain_dt;
+        int32_t pll_ki_ts;
+        /* Signed Q30 remainders below the public Q15 state resolution. */
+        int16_t psi_alpha_remainder;
+        int16_t psi_beta_remainder;
+        int16_t pll_i_remainder;
+    } fixed;
+#endif
 } mfoc_flux_t;
 
 /** @brief Prepare coefficients for the equal-inductance PU model.

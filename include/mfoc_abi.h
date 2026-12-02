@@ -111,9 +111,11 @@
 #error "Select a supported MFOC trig backend"
 #endif
 
+/* Integration assigns v3 once Motor and observer layouts are both present.
+ * Isolate this observer-only candidate from every Phase 0 binary. */
 #define MFOC_ABI_TAG(n,b,p,s,h,f,e,i,m,w,d,pt,t,c,oc) \
     mfoc_abi_v2_##n##_b##b##_p##p##_s##s##_h##h##_f##f##_e##e \
-        ##_i##i##m##w##d##pt##_t##t##_c##c##_oc##oc
+        ##_i##i##m##w##d##pt##_t##t##_c##c##_oc##oc##_observer_rc1
 #define MFOC_ABI_EXPAND(n,b,p,s,h,f,e,i,m,w,d,pt,t,c,oc) \
     MFOC_ABI_TAG(n,b,p,s,h,f,e,i,m,w,d,pt,t,c,oc)
 #define MFOC_ABI_SIGNATURE MFOC_ABI_EXPAND(MFOC_ABI_NUM, MFOC_ABI_BACKEND, \
@@ -239,6 +241,8 @@ __asm__(".pushsection .rodata.mfoc_abi,\"aGR\",%progbits,mfoc_ref_"
 #define mfoc_hall_OnEdge MFOC_ABI_ENTRY(mfoc_hall_OnEdge)
 #define mfoc_hall_Step MFOC_ABI_ENTRY(mfoc_hall_Step)
 #define mfoc_hfi_Init MFOC_ABI_ENTRY(mfoc_hfi_Init)
+#define mfoc_hfi_InitWithConfig MFOC_ABI_ENTRY(mfoc_hfi_InitWithConfig)
+#define mfoc_hfi_Reset MFOC_ABI_ENTRY(mfoc_hfi_Reset)
 #define mfoc_hfi_Step MFOC_ABI_ENTRY(mfoc_hfi_Step)
 #define mfoc_smo_Init MFOC_ABI_ENTRY(mfoc_smo_Init)
 #define mfoc_smo_Reset MFOC_ABI_ENTRY(mfoc_smo_Reset)

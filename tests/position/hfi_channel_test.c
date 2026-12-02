@@ -67,7 +67,9 @@ int main(void)
     assert(estimate.u_inject_ab.qBeta == MFOC_ZERO);
 
     mfoc_feedback_t feedback = {0};
-    mfoc_feedback_cfg_t feedback_cfg = {0};
+    const mfoc_scalar_t voltage = MFOC_SCALAR(0.075f);
+    mfoc_feedback_cfg_t feedback_cfg = {
+        .hfi = {.voltage = voltage, .unlock_limit = 2U}};
     mfoc_motor_params_t model = {0};
     assert(mfoc_feedback_Init(&feedback, &feedback_cfg, &model) ==
         MFOC_RESULT_OK);
@@ -76,7 +78,7 @@ int main(void)
     assert(mfoc_feedback_Step(&feedback, &sample, &result) ==
         MFOC_RESULT_OK);
     assert(result.acquiring);
-    assert(result.u_inject_ab.qAlpha == MFOC_HFI_VOLTAGE);
+    assert(result.u_inject_ab.qAlpha == voltage);
     assert(feedback.hfi.carrier == 0U);
     const mfoc_ab_t zero_voltage = {0};
     sample.u_ab_previous = &zero_voltage;
@@ -85,7 +87,7 @@ int main(void)
     assert(result.acquiring);
     assert(!feedback.hfi_output.valid);
     assert(feedback.hfi.carrier == 1U);
-    assert(feedback.hfi_output.u_inject_ab.qAlpha == MFOC_HFI_VOLTAGE);
+    assert(feedback.hfi_output.u_inject_ab.qAlpha == voltage);
     assert(feedback.hfi_output.u_inject_ab.qBeta == MFOC_ZERO);
     const mfoc_ab_t applied = {MFOC_SCALAR(0.09f), MFOC_SCALAR(-0.02f)};
     sample.u_ab_previous = &applied;
@@ -104,12 +106,30 @@ int main(void)
     assert(mfoc_feedback_SetMotorParamModel(&feedback, &model) ==
         MFOC_RESULT_OUT_OF_RANGE);
     assert(memcmp(&retained, &feedback.hfi, sizeof(retained)) == 0);
-    /* A failed HFI backend reports its state through Feedback. */
+    /* Explicit restart, missing current and missing voltage retain tuning. */
     assert(mfoc_feedback_HfiStart(&feedback) == MFOC_RESULT_OK);
-    feedback.hfi.state = MFOC_HFI_FAILED;
+    sample.u_ab_previous = NULL;
+    assert(mfoc_feedback_Step(&feedback, &sample, &result) ==
+        MFOC_RESULT_OK);
+    assert(result.u_inject_ab.qAlpha == voltage);
+    /* Start from locked tracking and deliver two complete missing responses. */
+    feedback.hfi.state = MFOC_HFI_TRACK;
+    feedback.hfi.lock_count = MFOC_HFI_LOCK_CYCLES;
+    for (unsigned n = 1U; n <= 2U * MFOC_HFI_CARRIER_SAMPLES; ++n) {
+        const mfoc_ab_t injection = result.u_inject_ab;
+        sample.u_ab_previous = &injection;
+        mfoc_result_t rc = mfoc_feedback_Step(&feedback, &sample, &result);
+        if (n < 2U * MFOC_HFI_CARRIER_SAMPLES) {
+            assert(rc == MFOC_RESULT_OK && !result.acquiring);
+            assert(feedback.hfi.state == MFOC_HFI_TRACK);
+        } else {
+            assert(rc == MFOC_RESULT_INVALID_STATE);
+            assert(feedback.hfi.state == MFOC_HFI_FAILED);
+        }
+    }
+    sample.u_ab_previous = &applied;
     assert(mfoc_feedback_Step(&feedback, &sample, &result) ==
         MFOC_RESULT_INVALID_STATE);
-    assert(feedback.hfi.state == MFOC_HFI_FAILED);
     /* Missing current invalidates HFI history and preserves the caller's output. */
     unsigned char saved[sizeof(result)];
     memcpy(saved, &result, sizeof(saved));
@@ -121,6 +141,16 @@ int main(void)
     assert(!feedback.hfi.has_current && !feedback.hfi_output.valid);
     assert(feedback.hfi_output.u_inject_ab.qAlpha == MFOC_ZERO);
     assert(feedback.hfi_output.u_inject_ab.qBeta == MFOC_ZERO);
-    puts("Injection and model ranges without SMO passed");
+    sample.u_ab_previous = NULL;
+    assert(mfoc_feedback_Step(&feedback, &sample, &result) ==
+        MFOC_RESULT_OK);
+    assert(result.u_inject_ab.qAlpha == voltage);
+    feedback_cfg.hfi.voltage = -voltage;
+    assert(mfoc_feedback_Init(&feedback, &feedback_cfg, &model) ==
+        MFOC_RESULT_OUT_OF_RANGE);
+    assert(mfoc_feedback_Step(&feedback, &sample, &result) ==
+        MFOC_RESULT_OK);
+    assert(result.u_inject_ab.qAlpha == voltage);
+    puts("Injection, instance tuning and model ranges without SMO passed");
     return 0;
 }

@@ -109,12 +109,31 @@ static void axis_lock(float turns)
         assert(out.valid && hfi.state == MFOC_HFI_TRACK);
     }
     assert(hfi.startup_count == 513U);
-    /* A lost response must invalidate tracking and remove injection. */
-    for (unsigned n = 0U; n < 8U; ++n) {
-        mfoc_ab_t u = out.u_inject_ab;
-        mfoc_hfi_Step(&hfi, &i, &u, &out);
+    /* A phase outlier and a missing response share one group counter. */
+    const int groups[] = {1, -1, 0, 1, -1, 1};
+    for (unsigned group = 0U; group < sizeof(groups) / sizeof(groups[0]);
+         ++group) {
+        const mfoc_scalar_t speed = out.speed;
+        const mfoc_angle_t angle = out.angle;
+        for (unsigned n = 1U; n <= MFOC_HFI_CARRIER_SAMPLES; ++n) {
+            if (groups[group] < 0) {
+                mfoc_ab_t u = out.u_inject_ab;
+                mfoc_hfi_Step(&hfi, &i, &u, &out);
+            } else {
+                plant_step(&hfi, &out, &i, turns + 0.125f * groups[group]);
+            }
+            const bool failed = group == 5U && n == MFOC_HFI_CARRIER_SAMPLES;
+            assert(out.valid == !failed);
+            assert(hfi.state == (failed ? MFOC_HFI_FAILED : MFOC_HFI_TRACK));
+            if (groups[group] != 0) {
+                assert(out.speed == speed);
+                float predicted = mfoc_to_float(speed) * (float)n *
+                    (float)MFOC_HFI_SPEED_BASE_HZ / (float)MFOC_HFI_SAMPLE_HZ;
+                assert(fabsf(mfoc_to_float(mfoc_angle_diff(out.angle, angle)) -
+                    predicted) < 0.00004f);
+            }
+        }
     }
-    assert(hfi.state == MFOC_HFI_FAILED && !out.valid);
     near(out.u_inject_ab.qAlpha, MFOC_ZERO);
     near(out.u_inject_ab.qBeta, MFOC_ZERO);
 #endif
@@ -220,6 +239,32 @@ static void timeout_and_reset(void)
     near(out.u_inject_ab.qAlpha, MFOC_HFI_VOLTAGE);
 }
 
+static void instance_startup_timeout(void)
+{
+    const mfoc_hfi_cfg_t cfg = {.startup_ms = 1U,
+        .voltage = MFOC_SCALAR(0.08f)};
+    mfoc_hfi_t hfi;
+    mfoc_hfi_output_t out = {0};
+    const mfoc_ab_t current = {0};
+    assert(mfoc_hfi_InitWithConfig(&hfi, &cfg) == MFOC_RESULT_OK);
+    for (unsigned attempt = 0U; attempt < 2U; ++attempt) {
+        mfoc_hfi_Step(&hfi, &current, NULL, &out);
+        assert(out.u_inject_ab.qAlpha == cfg.voltage);
+        for (unsigned n = 1U; n < MFOC_HFI_SAMPLE_HZ / 1000U; ++n) {
+            const mfoc_ab_t voltage = out.u_inject_ab;
+            mfoc_hfi_Step(&hfi, &current, &voltage, &out);
+            assert(hfi.state == MFOC_HFI_ACQUIRE);
+        }
+        const mfoc_ab_t voltage = out.u_inject_ab;
+        mfoc_hfi_Step(&hfi, &current, &voltage, &out);
+        assert(hfi.state == MFOC_HFI_FAILED);
+        mfoc_hfi_Reset(&hfi);
+    }
+    mfoc_hfi_Init(&hfi);
+    mfoc_hfi_Step(&hfi, &current, NULL, &out);
+    assert(out.u_inject_ab.qAlpha == MFOC_HFI_VOLTAGE);
+}
+
 /** @brief Run the carrier timing regression. @return Zero on success. */
 int main(void)
 {
@@ -232,6 +277,7 @@ int main(void)
     phase_prediction();
     invalid_response();
     timeout_and_reset();
+    instance_startup_timeout();
     puts("HFI second-increment, axis lock, reset and failure paths passed");
     return 0;
 }

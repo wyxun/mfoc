@@ -41,6 +41,8 @@ typedef struct {
     mfoc_scalar_t speed_scale; /* sample_hz / (span * base_hz). */
     mfoc_scalar_t phase_scale; /* 2*pi*base_hz / cutoff_rad_s. */
     uint16_t speed_span;
+    mfoc_scalar_t speed_filter_alpha; /* Zero bypasses the speed filter. */
+    mfoc_scalar_t min_bemf; /* L1 magnitude of filtered back EMF, PU. */
 } mfoc_smo_coeff_t;
 
 /** @brief Current integrator and back-EMF filter history for one axis. */

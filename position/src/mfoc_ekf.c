@@ -5,7 +5,9 @@
  * @date 2026-10-31
  */
 #include "mfoc_ekf.h"
+#include "mfoc_observer_math.h"
 #include <stddef.h>
+#include <string.h>
 
 #if MFOC_FEEDBACK_ENABLE_EKF
 /* Immutable indices into the symmetric covariance's packed upper triangle. */
@@ -23,22 +25,18 @@ mfoc_result_t mfoc_ekf_Init(mfoc_ekf_t *ekf, const mfoc_ekf_cfg_t *cfg,
     if (ekf == NULL || cfg == NULL || model == NULL) {
         return MFOC_RESULT_NULL;
     }
+    mfoc_scalar_t ls;
     if (cfg->sample_hz == 0U || cfg->speed_base_hz <= 0.0f ||
-        model->rs <= 0.0f || model->ld <= 0.0f || model->lq <= 0.0f ||
-        model->ld != model->lq || model->flux <= 0.0f ||
+        model->rs <= 0.0f || model->flux <= 0.0f ||
+        !mfoc_observer_inductance(model->ld, model->lq, cfg->saliency_tol, &ls) ||
         cfg->r[0] <= 0.0f || cfg->r[2] <= 0.0f ||
         cfg->min_speed <= 0.0f || cfg->max_angle_var <= 0.0f ||
         cfg->max_speed_var <= 0.0f) {
         return MFOC_RESULT_INVALID_ARGUMENT;
     }
-    for (unsigned n = 0U; n < 4U; ++n) {
-        if (cfg->q[n] < 0.0f || cfg->p0[n] <= 0.0f) {
-            return MFOC_RESULT_INVALID_ARGUMENT;
-        }
-    }
     mfoc_ekf_t next = {0};
     next.c.kt = cfg->speed_base_hz / (float)cfg->sample_hz;
-    next.c.ku = 6.283185307179586f * next.c.kt / model->ld;
+    next.c.ku = 6.283185307179586f * next.c.kt / ls;
     next.c.ki = 1.0f - model->rs * next.c.ku;
     next.c.ke = model->flux * next.c.ku;
     next.c.rho = cfg->r[1] / cfg->r[0];
@@ -48,13 +46,16 @@ mfoc_result_t mfoc_ekf_Init(mfoc_ekf_t *ekf, const mfoc_ekf_cfg_t *cfg,
         return MFOC_RESULT_INVALID_ARGUMENT;
     }
     for (unsigned n = 0U; n < 4U; ++n) {
+        if (cfg->q[n] < 0.0f || cfg->p0[n] <= 0.0f) {
+            return MFOC_RESULT_INVALID_ARGUMENT;
+        }
         next.c.q[n] = cfg->q[n];
         next.c.p0[n] = cfg->p0[n];
+        next.p[s_p_index[n][n]] = cfg->p0[n];
     }
     next.c.min_speed = cfg->min_speed;
     next.c.max_angle_var = cfg->max_angle_var;
     next.c.max_speed_var = cfg->max_speed_var;
-    mfoc_ekf_Reset(&next);
     *ekf = next;
     return MFOC_RESULT_OK;
 }
@@ -63,15 +64,10 @@ mfoc_result_t mfoc_ekf_Init(mfoc_ekf_t *ekf, const mfoc_ekf_cfg_t *cfg,
  * @param ekf Initialized instance. @return None. */
 void mfoc_ekf_Reset(mfoc_ekf_t *ekf)
 {
-    ekf->i_hat = (mfoc_ab_t){0};
-    ekf->speed = 0.0f;
-    ekf->angle = (mfoc_angle_t){0U};
-    for (unsigned n = 0U; n < 10U; ++n) { ekf->p[n] = 0.0f; }
-    ekf->p[0] = ekf->c.p0[0];
-    ekf->p[4] = ekf->c.p0[1];
-    ekf->p[7] = ekf->c.p0[2];
-    ekf->p[9] = ekf->c.p0[3];
-    ekf->has_sample = false;
+    memset((unsigned char *)ekf + sizeof(ekf->c), 0, sizeof(*ekf) - sizeof(ekf->c));
+    for (unsigned n = 0U; n < 4U; ++n) {
+        ekf->p[s_p_index[n][n]] = ekf->c.p0[n];
+    }
 }
 
 /** @brief Predict mean and P=F*P*F'+Q with the old state's Jacobian.
@@ -132,7 +128,6 @@ static bool _mfoc_ekf_Correct(mfoc_ekf_t *ekf, const mfoc_ab_t *i, bool beta)
     float k[4] = {0};
     float b[4][2] = {{0}};
     float bp[4][4] = {{0}};
-    float corrected[10] = {0};
     for (unsigned row = 0U; row < 4U; ++row) {
         k[row] = h0 * ekf->p[s_p_index[row][0]] +
             h1 * ekf->p[s_p_index[row][1]];
@@ -156,14 +151,13 @@ static bool _mfoc_ekf_Correct(mfoc_ekf_t *ekf, const mfoc_ab_t *i, bool beta)
                 bp[row][1] * b[col][1] + r * k[row] * k[col];
             if (col >= 2U) { value += bp[row][col]; }
             if (row == col && value < 0.0f) { return false; }
-            corrected[s_p_index[row][col]] = value;
+            ekf->p[s_p_index[row][col]] = value;
         }
     }
     ekf->i_hat.qAlpha += k[0] * residual;
     ekf->i_hat.qBeta += k[1] * residual;
     ekf->speed += k[2] * residual;
     ekf->angle = mfoc_angle_add_scalar(ekf->angle, k[3] * residual);
-    for (unsigned n = 0U; n < 10U; ++n) { ekf->p[n] = corrected[n]; }
     return true;
 }
 
