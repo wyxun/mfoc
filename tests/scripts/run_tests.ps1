@@ -29,7 +29,7 @@ foreach ($case in $cases) {
     if ($LASTEXITCODE -ne 0) { throw "Test failed: $numeric/$trig" }
     Write-Output "$numeric / trig=$trig passed"
 }
-& (Join-Path $PSScriptRoot 'run_pi_tests.ps1')
+& (Join-Path $testsRoot 'motor/run_tuning_tests.ps1') -ObserverIntegrated
 Write-Output "Host test artifacts: $output"
 
 & (Join-Path $PSScriptRoot 'run_core_tests.ps1')

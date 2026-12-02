@@ -18,7 +18,13 @@ static void check_count_to_bam32(void)
     assert(mfoc_encoder_CountToBam32(1U, 1000U).wBam32 == 0x00418937U);
     assert(mfoc_encoder_CountToBam32(250U, 1000U).wBam32 == 0x40000000U);
     assert(mfoc_encoder_CountToBam32(2500U, 2500U).wBam32 == 0U);
+    assert(mfoc_encoder_CountToBam32(3999U, 4000U).wBam32 == 0xffef9db2U);
+    assert(mfoc_encoder_CountToBam32(4000U, 4000U).wBam32 == 0U);
+    assert(mfoc_encoder_CountToBam32(4001U, 4000U).wBam32 == 0x0010624dU);
+    assert(mfoc_encoder_CountToBam32(30001U, 10000U).wBam32 == 0x00068db8U);
     assert(mfoc_encoder_CountToBam32(4097U, 4096U).wBam32 == 0x00100000U);
+    assert(mfoc_encoder_CountToBam32(UINT32_MAX - 1U, UINT32_MAX).wBam32 ==
+           0xfffffffeU);
     assert(mfoc_encoder_CountToBam32(UINT32_MAX, 2500U).wBam32 ==
            0xEB020C49U);
 }

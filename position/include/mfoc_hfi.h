@@ -125,6 +125,22 @@ typedef struct {
 #endif
 } mfoc_hfi_cfg_t;
 
+/** @brief Resolved tuning and ISR sample counts, prepared at initialization. */
+typedef struct {
+    mfoc_scalar_t voltage, response_min, saliency_min, pll_kp, pll_ki;
+    mfoc_scalar_t speed_max, lock_error;
+    uint32_t startup_samples;
+    uint16_t lock_cycles, unlock_limit;
+    int8_t saliency_sign;
+#if MFOC_HFI_ENABLE_POLARITY
+    mfoc_scalar_t polarity_voltage, polarity_contrast, polarity_current_max;
+    mfoc_scalar_t rest_current, rest_voltage, rest_speed;
+    uint32_t rest_samples, polarity_samples;
+    uint8_t polarity_pairs;
+    int8_t polarity_sign;
+#endif
+} mfoc_hfi_tuning_t;
+
 /** @brief ISR-owned injection sequence; failure is latched until Init. */
 typedef enum {
     MFOC_HFI_ACQUIRE = 0,
@@ -177,6 +193,8 @@ typedef struct {
     uint8_t applied_tag; /* Injection for the interval ending at next Step. */
     uint8_t pending_tag; /* Injection preloaded at the last Step. */
 #endif
+    uint16_t unlock_count; /* Consecutive rejected groups after lock. */
+    mfoc_hfi_tuning_t tuning;
 } mfoc_hfi_t;
 
 /** @brief Estimate and next-interval stationary injection command. */
@@ -187,15 +205,23 @@ typedef struct {
     bool valid; /* Axis locked; polarity required only when enabled above. */
 } mfoc_hfi_output_t;
 
-/** @brief Clear HFI history at initialization or a new control run.
- * @param hfi Valid instance. @return None. */
+/** @brief Initialize with build defaults and clear all history. */
 void mfoc_hfi_Init(mfoc_hfi_t *hfi);
+
+/** @brief Resolve zero fields to the build defaults, then clear history.
+ * @param hfi Destination. @param cfg Optional tuning, NULL for defaults.
+ * @return Initialization status. On failure the destination is unchanged. */
+mfoc_result_t mfoc_hfi_InitWithConfig(mfoc_hfi_t *hfi,
+    const mfoc_hfi_cfg_t *cfg);
+
+/** @brief Clear history and preserve the initialized instance's tuning. */
+void mfoc_hfi_Reset(mfoc_hfi_t *hfi);
 
 /** @brief Demodulate i[k], track the axis and request the next injection.
  * @param hfi Initialized instance. @param i_ab_k Current I/Ibase sample.
  * @param u_previous Prior-interval V/Vbase, NULL before the first PWM interval.
  * @param output Injection for the new PWM command, and electrical estimate.
- * @return None. Valid instance/current/output pointers are preconditions.
+ * @return None. Valid instance/output required. A missing current clears history and output.
  * @note Caller supplies bounded finite samples (|i_axis| <= 1, |u_axis| <= 4).
  * i[k]-i[k-1] must correspond to u_previous and the injection applied in
  * [k-1,k). The command was emitted at k-1, or k-2 with PWM preload delay.

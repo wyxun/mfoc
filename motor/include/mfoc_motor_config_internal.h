@@ -11,7 +11,7 @@
 
 /* Shared acceptance bounds for stopped model updates and identification. */
 #ifndef MFOC_MOTOR_RS_MIN_PU
-#define MFOC_MOTOR_RS_MIN_PU 0.05f
+#define MFOC_MOTOR_RS_MIN_PU 0.005f
 #endif
 #ifndef MFOC_MOTOR_RS_MAX_PU
 #define MFOC_MOTOR_RS_MAX_PU 8.0f

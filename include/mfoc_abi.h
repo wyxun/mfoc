@@ -112,7 +112,7 @@
 #endif
 
 #define MFOC_ABI_TAG(n,b,p,s,h,f,e,i,m,w,d,pt,t,c,oc) \
-    mfoc_abi_v2_##n##_b##b##_p##p##_s##s##_h##h##_f##f##_e##e \
+    mfoc_abi_v3_##n##_b##b##_p##p##_s##s##_h##h##_f##f##_e##e \
         ##_i##i##m##w##d##pt##_t##t##_c##c##_oc##oc
 #define MFOC_ABI_EXPAND(n,b,p,s,h,f,e,i,m,w,d,pt,t,c,oc) \
     MFOC_ABI_TAG(n,b,p,s,h,f,e,i,m,w,d,pt,t,c,oc)
@@ -171,6 +171,7 @@ __asm__(".pushsection .rodata.mfoc_abi,\"aGR\",%progbits,mfoc_ref_"
 #define mfoc_modulation_ModelVoltageAlphaBeta \
     MFOC_ABI_ENTRY(mfoc_modulation_ModelVoltageAlphaBeta)
 #define mfoc_pi_Init MFOC_ABI_ENTRY(mfoc_pi_Init)
+#define mfoc_pi_SuggestCurrentGains MFOC_ABI_ENTRY(mfoc_pi_SuggestCurrentGains)
 #define mfoc_pi_Reset MFOC_ABI_ENTRY(mfoc_pi_Reset)
 #define mfoc_pi_ApplyLimit MFOC_ABI_ENTRY(mfoc_pi_ApplyLimit)
 #define mfoc_pi_Track MFOC_ABI_ENTRY(mfoc_pi_Track)
@@ -214,6 +215,7 @@ __asm__(".pushsection .rodata.mfoc_abi,\"aGR\",%progbits,mfoc_ref_"
 #define mfoc_openloop_SetSpeed MFOC_ABI_ENTRY(mfoc_openloop_SetSpeed)
 #define mfoc_openloop_Step MFOC_ABI_ENTRY(mfoc_openloop_Step)
 #define mfoc_sensorless_start_Init MFOC_ABI_ENTRY(mfoc_sensorless_start_Init)
+#define mfoc_sensorless_start_Prepare MFOC_ABI_ENTRY(mfoc_sensorless_start_Prepare)
 #define mfoc_sensorless_start_Start \
     MFOC_ABI_ENTRY(mfoc_sensorless_start_Start)
 #define mfoc_sensorless_start_Step MFOC_ABI_ENTRY(mfoc_sensorless_start_Step)
@@ -239,6 +241,8 @@ __asm__(".pushsection .rodata.mfoc_abi,\"aGR\",%progbits,mfoc_ref_"
 #define mfoc_hall_OnEdge MFOC_ABI_ENTRY(mfoc_hall_OnEdge)
 #define mfoc_hall_Step MFOC_ABI_ENTRY(mfoc_hall_Step)
 #define mfoc_hfi_Init MFOC_ABI_ENTRY(mfoc_hfi_Init)
+#define mfoc_hfi_InitWithConfig MFOC_ABI_ENTRY(mfoc_hfi_InitWithConfig)
+#define mfoc_hfi_Reset MFOC_ABI_ENTRY(mfoc_hfi_Reset)
 #define mfoc_hfi_Step MFOC_ABI_ENTRY(mfoc_hfi_Step)
 #define mfoc_smo_Init MFOC_ABI_ENTRY(mfoc_smo_Init)
 #define mfoc_smo_Reset MFOC_ABI_ENTRY(mfoc_smo_Reset)
@@ -257,6 +261,8 @@ __asm__(".pushsection .rodata.mfoc_abi,\"aGR\",%progbits,mfoc_ref_"
 #define mfoc_identification_Run MFOC_ABI_ENTRY(mfoc_identification_Run)
 #define mfoc_identification_GetStatus \
     MFOC_ABI_ENTRY(mfoc_identification_GetStatus)
+#define mfoc_identification_GetFailReason \
+    MFOC_ABI_ENTRY(mfoc_identification_GetFailReason)
 #define mfoc_identification_GetResult \
     MFOC_ABI_ENTRY(mfoc_identification_GetResult)
 #define mfoc_identification_Step MFOC_ABI_ENTRY(mfoc_identification_Step)

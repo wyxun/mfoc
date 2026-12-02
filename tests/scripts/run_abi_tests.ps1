@@ -53,7 +53,7 @@ int main(void)
 
 function Invoke-Compiler {
     param([string[]]$Arguments, [string]$Mismatch = '',
-          [string]$ExpectedSignature = 'mfoc_abi_v2_')
+          [string]$ExpectedSignature = 'mfoc_abi_v3_')
     $ErrorActionPreference = 'Continue'
     $PSNativeCommandUseErrorActionPreference = $false
     $log = & $compiler @Arguments 2>&1
@@ -128,14 +128,27 @@ foreach ($flag in 'MFOC_COMMISSIONING_ENABLE', 'MFOC_MOTOR_SW_OVERCURRENT_ENABLE
         "$flag on in library only"
 }
 
-$legacy = Join-Path $library 'tests/abi/v1_numeric.c'
-$v1 = Join-Path $output 'v1-provider.o'
-Invoke-Compiler ($compile + @('-DTEST_V1_PROVIDER', '-c', $legacy, '-o', $v1))
-Invoke-Compiler ($compile + $link + @($legacy, $v1, '-o', $badExe))
-Invoke-Compiler ($compile + $link + @($legacy, $archive, '-o', $badExe)) `
-    'v1 caller with v2 library' 'mfoc_abi_v1_'
-Invoke-Compiler ($base + $link + @($client, $v1, '-o', $badExe)) `
-    'v2 caller with v1 library'
+$fixture = Join-Path $library 'tests/abi/versioned_numeric.c'
+# FLOAT/NONE with default flags, as encoded by 465b1f4 and 9178ac5.
+$profile = 'f_b0_p1_s0_h0_f1_e0_i00000_t1'
+$current = "mfoc_abi_v3_${profile}_c0_oc0"
+# Demand the public spelling independently of the header's tag generator.
+Invoke-Compiler ($compile + $link +
+    @("-DTEST_SIGNATURE=$current", $fixture, $archive, '-o', $badExe))
+Write-Output "ABI linked the exact release signature $current"
+foreach ($version in 1, 2) {
+    $signature = "mfoc_abi_v${version}_$profile"
+    if ($version -eq 2) { $signature += '_c0_oc0' }
+    $historical = $compile + "-DTEST_SIGNATURE=$signature"
+    $member = Join-Path $output "v$version-provider.o"
+    Invoke-Compiler ($historical + @('-DTEST_ABI_PROVIDER', '-c', $fixture,
+        '-o', $member))
+    Invoke-Compiler ($historical + $link + @($fixture, $member, '-o', $badExe))
+    Invoke-Compiler ($historical + $link + @($fixture, $archive, '-o', $badExe)) `
+        "v$version caller with v3 library" $signature
+    Invoke-Compiler ($base + $link + @($client, $member, '-o', $badExe)) `
+        "v3 caller with v$version library" $current
+}
 
 $owner = Join-Path $output 'owner.c'
 $core = Join-Path $output 'core.c'

@@ -15,6 +15,11 @@
 #if L_SAMPLES < 1U || L_SAMPLES > 1024U
 #error "Inductance capture requires 1..1024 intervals"
 #endif
+#if MFOC_IDENTIFICATION_L_SERIES_HALVES < 2U || \
+    MFOC_IDENTIFICATION_L_SERIES_HALVES % 2U != 0U || \
+    MFOC_IDENTIFICATION_L_SERIES_HALVES > 32767U / L_SAMPLES
+#error "Inductance series requires full half-wave pairs and bounded Q15 sums"
+#endif
 
 /** @brief Accumulate interval voltage and trapezoidal current endpoints.
  * @param state Capture. @param i_axis_k Current at this interval's end.
@@ -72,17 +77,18 @@ mfoc_fsm_rt_t mfoc_identification_inductance_SeriesStep(
 }
 
 /** @copydoc mfoc_identification_inductance_SeriesFinish */
-mfoc_fsm_rt_t mfoc_identification_inductance_SeriesFinish(
+mfoc_identification_fail_reason_t mfoc_identification_inductance_SeriesFinish(
     const mfoc_identification_inductance_series_t *state,
     mfoc_scalar_t rs, mfoc_scalar_t *inductance)
 {
-    /* The 16 signed half-waves cancel constant voltage and current offsets. */
+    /* Paired signed half-waves cancel constant voltage and current offsets. */
     const mfoc_scalar_t min_delta = MFOC_SCALAR(MFOC_IDENTIFICATION_L_DELTA_MIN)
         * (mfoc_scalar_t)MFOC_IDENTIFICATION_L_SERIES_HALVES;
     if (state->count != MFOC_IDENTIFICATION_L_SERIES_INTERVALS + 1U ||
-        state->delta_i_signed < min_delta) {
-        return MFOC_FSM_FAILED;
+        !(state->delta_i_signed > MFOC_ZERO && state->delta_i_signed >= min_delta)) {
+        return MFOC_IDENTIFICATION_FAIL_UNOBSERVABLE;
     }
-    return _mfoc_identification_SolveInductance(state->sum_u,
-        state->sum_i_twice, state->delta_i_signed, rs, L_DT_PU, inductance);
+    return _mfoc_identification_SolveInductance(state->sum_u, state->sum_i_twice,
+        state->delta_i_signed, rs, L_DT_PU, inductance) == MFOC_FSM_COMPLETE ?
+        MFOC_IDENTIFICATION_FAIL_NONE : MFOC_IDENTIFICATION_FAIL_OUT_OF_RANGE;
 }

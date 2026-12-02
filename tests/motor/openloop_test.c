@@ -9,6 +9,7 @@
 #include "mfoc_transform.h"
 #include "mfoc_trig.h"
 #include <assert.h>
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -64,6 +65,8 @@ static void phase_ramp(void)
     assert(mfoc_openloop_Init(&loop, &bad) != MFOC_RESULT_OK);
     bad = cfg;
     bad.accel = MFOC_SCALAR(0.00003f);
+    bad.speed_base_hz = MFOC_ONE;
+    bad.sample_hz = 2000000U;
     assert(mfoc_openloop_Init(&loop, &bad) == MFOC_RESULT_OUT_OF_RANGE);
     bad = cfg;
     bad.sample_hz = 1U;
@@ -71,6 +74,38 @@ static void phase_ramp(void)
     assert(mfoc_openloop_SetSpeed(&loop, MFOC_SCALAR(2.0f)) ==
         MFOC_RESULT_OUT_OF_RANGE);
     assert(memcmp(&loop, &saved, sizeof(loop)) == 0);
+}
+
+/** @brief Check sub-tick slew, reversal and clamping. @return None. */
+static void slow_phase_ramp(void)
+{
+    const mfoc_openloop_cfg_t cfg = {40000U, MFOC_SCALAR(50.0f),
+        MFOC_SCALAR(0.005f)};
+    mfoc_openloop_t loop = {0};
+    assert(mfoc_openloop_Init(&loop, &cfg) == MFOC_RESULT_OK);
+    int32_t previous = 0;
+    for (int sign = 1; sign >= -1; sign -= 2) {
+        mfoc_openloop_Reset(&loop, (mfoc_angle_t){UINT32_MAX});
+        assert(mfoc_openloop_SetSpeed(&loop, sign * MFOC_SCALAR(0.006f)) ==
+            MFOC_RESULT_OK);
+        mfoc_openloop_Start(&loop);
+        previous = 0;
+        for (unsigned n = 1U; n <= 50000U; ++n) {
+            mfoc_openloop_Step(&loop);
+            assert(sign * loop.delta >= previous);
+            assert(sign * loop.delta <= sign * loop.target);
+            previous = sign * loop.delta;
+            if (n == 40000U) {
+                const double speed = (double)previous / loop.gain;
+                assert(fabs(speed / 0.005 - 1.0) < 0.01);
+            }
+        }
+        assert(loop.delta == loop.target);
+    }
+    assert(mfoc_openloop_SetSpeed(&loop, MFOC_SCALAR(0.006f)) ==
+        MFOC_RESULT_OK);
+    for (unsigned n = 0U; n < 100000U; ++n) { mfoc_openloop_Step(&loop); }
+    assert(loop.delta == loop.target && loop.delta > 0);
 }
 
 /** @brief Build a current-loop Motor with no speed PI. @return Settings. */
@@ -89,6 +124,34 @@ static mfoc_motor_cfg_t config(void)
         .openloop = {MFOC_MOTOR_RUN_FREQ_HZ, MFOC_SCALAR(400.0f), MFOC_SCALAR(0.2f)},
     };
     return cfg;
+}
+
+/** @brief Each initialized Motor retains its own hold time. @return None. */
+static void align_duration(void)
+{
+    const uint32_t hold_ms[] = {200U, 2500U, 0U};
+    mfoc_motor_t motors[3] = {0};
+    for (unsigned n = 0U; n < 3U; ++n) {
+        mfoc_motor_cfg_t cfg = config();
+        cfg.align_time_ms = hold_ms[n];
+        assert(mfoc_motor_Init(&motors[n], &cfg) == MFOC_RESULT_OK);
+    }
+    /* Each instance takes its turn on the single fake hardware port. */
+    for (unsigned n = 0U; n < 3U; ++n) {
+        const uint32_t duration = hold_ms[n] ? hold_ms[n] : 1500U;
+        mfoc_motor_t *motor = &motors[n];
+        motor_port_fake = (motor_port_fake_t){.enable_delay_ticks = 77U,
+            .time_ms = UINT64_MAX - 40U};
+        assert(mfoc_motor_OpenLoopStart(motor, MFOC_HALF, MFOC_HALF) ==
+            MFOC_RESULT_OK);
+        motor_port_fake.time_ms += duration - 1U;
+        assert(mfoc_motor_Run(motor) == MFOC_RESULT_OK);
+        assert(motor->hold_active && motor->openloop.mode == MFOC_OPENLOOP_ALIGN);
+        ++motor_port_fake.time_ms;
+        assert(mfoc_motor_Run(motor) == MFOC_RESULT_OK);
+        assert(!motor->hold_active && motor->openloop.mode == MFOC_OPENLOOP_ROTATE);
+        assert(mfoc_motor_Stop(motor) == MFOC_RESULT_OK);
+    }
 }
 
 /** @brief Check hold/ramp, feedback independence and existing shutdown.
@@ -184,6 +247,8 @@ static void lifecycle(void)
 /** @brief Run forced-angle checks in both scalar backends. @return Zero. */
 int main(void)
 {
+    align_duration();
+    slow_phase_ramp();
     phase_ramp();
     lifecycle();
     puts("OpenLoop signed ramp, hold, shadow feedback and stop passed");

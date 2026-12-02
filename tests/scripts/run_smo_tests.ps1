@@ -41,3 +41,6 @@ foreach ($numeric in @('FLOAT', 'FIXED')) {
         Write-Output "$numeric Feedback=$backend encoder=$encoder observe=$observe passed"
     }
 }
+
+# Also exercise real Motor model updates and the speed-PI phase schedule.
+& (Join-Path $testsRoot 'position/run_observer_motor_tests.ps1')

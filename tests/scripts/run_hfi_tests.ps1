@@ -9,10 +9,11 @@ $sources = @(Get-ChildItem "$library/math/src/*.c", "$library/control/src/*.c",
     "$library/position/src/mfoc_hfi.c", "$library/motor/src/mfoc_feedback.c")
 $alternateConfig = (Join-Path $testsRoot 'motor/motor_config_test.h').Replace('\', '/')
 foreach ($numeric in @('FLOAT', 'FIXED')) {
-    foreach ($case in @(@(0, 0, 0), @(1, 0, 0), @(0, 1, 0), @(0, 0, 1), @(1, 0, 1))) {
-        $polarity, $alternate, $preload = $case
-        $kind = if ($preload) { 'preload' } else { 'algorithm' }
-        $exe = Join-Path $output "$kind-$numeric-$polarity-$alternate.exe"
+    foreach ($case in @(@(0, 0, 0, 'algorithm'), @(1, 0, 0, 'algorithm'),
+        @(0, 1, 0, 'algorithm'), @(0, 0, 1, 'preload'),
+        @(1, 0, 1, 'preload'), @(1, 0, 0, 'preload'))) {
+        $polarity, $alternate, $preload, $kind = $case
+        $exe = Join-Path $output "$kind-$numeric-$polarity-$alternate-$preload.exe"
         $profileFlags = @()
         if ($alternate) {
             $profileFlags = @("-DMFOC_MOTOR_CONFIG=<$alternateConfig>",
@@ -32,7 +33,7 @@ foreach ($numeric in @('FLOAT', 'FIXED')) {
         if ($LASTEXITCODE -ne 0) { throw "HFI $kind build failed" }
         & $exe
         if ($LASTEXITCODE -ne 0) { throw "HFI $kind test failed" }
-        Write-Output "$numeric HFI $kind polarity=$polarity alternate=$alternate passed"
+        Write-Output "$numeric HFI $kind polarity=$polarity alternate=$alternate preload=$preload passed"
     }
     $exe = Join-Path $output "$numeric.exe"
     & gcc -std=gnu11 -O2 -Wall -Wextra -Werror -ffp-contract=off `

@@ -28,7 +28,11 @@ mfoc_result_t mfoc_feedback_Prepare(mfoc_feedback_prepared_t *prepared,
     mfoc_result_t ekf_rc = mfoc_ekf_Init(&prepared->ekf, &cfg->ekf, model);
     if (ekf_rc != MFOC_RESULT_OK) { return ekf_rc; }
 #endif
+#if MFOC_FEEDBACK_ENABLE_HFI
+    return mfoc_hfi_InitWithConfig(&prepared->hfi, &cfg->hfi);
+#else
     return MFOC_RESULT_OK;
+#endif
 }
 
 void mfoc_feedback_InitPrepared(mfoc_feedback_t *feedback,
@@ -42,7 +46,7 @@ void mfoc_feedback_InitPrepared(mfoc_feedback_t *feedback,
     feedback->smo_status = MFOC_RESULT_INVALID_STATE;
 #endif
 #if MFOC_FEEDBACK_ENABLE_HFI
-    mfoc_hfi_Init(&feedback->hfi);
+    feedback->hfi = prepared->hfi;
 #if MFOC_FEEDBACK_BACKEND == MFOC_FEEDBACK_HFI
     feedback->normal_hfi_mode = MFOC_FEEDBACK_HFI_INJECT;
 #else
@@ -88,16 +92,15 @@ mfoc_result_t mfoc_feedback_SetMotorParamModel(mfoc_feedback_t *feedback,
     if (feedback == NULL || model == NULL) { return MFOC_RESULT_NULL; }
     if (!feedback->initialized) { return MFOC_RESULT_INVALID_STATE; }
     if (model->pole_pairs == 0U ||
-        model->rs < MFOC_SCALAR(MFOC_MOTOR_RS_MIN_PU) ||
-        model->rs > MFOC_SCALAR(MFOC_MOTOR_RS_MAX_PU) ||
-        model->ld < MFOC_SCALAR(MFOC_MOTOR_L_MIN_PU) ||
-        model->ld > MFOC_SCALAR(MFOC_MOTOR_L_MAX_PU) ||
-        model->lq < MFOC_SCALAR(MFOC_MOTOR_L_MIN_PU) ||
-        model->lq > MFOC_SCALAR(MFOC_MOTOR_L_MAX_PU) ||
-        model->flux <= MFOC_ZERO ||
-        model->flux > MFOC_SCALAR(MFOC_MOTOR_FLUX_MAX_PU) ||
-        model->inertia < MFOC_ZERO ||
-        model->inertia > MFOC_SCALAR(MFOC_MOTOR_INERTIA_MAX_PU)) {
+        !(model->rs >= MFOC_SCALAR(MFOC_MOTOR_RS_MIN_PU) &&
+          model->rs <= MFOC_SCALAR(MFOC_MOTOR_RS_MAX_PU)) ||
+        !(model->ld >= MFOC_SCALAR(MFOC_MOTOR_L_MIN_PU) &&
+          model->ld <= MFOC_SCALAR(MFOC_MOTOR_L_MAX_PU)) ||
+        !(model->lq >= MFOC_SCALAR(MFOC_MOTOR_L_MIN_PU) &&
+          model->lq <= MFOC_SCALAR(MFOC_MOTOR_L_MAX_PU)) ||
+        !(model->flux > MFOC_ZERO && model->flux <= MFOC_SCALAR(MFOC_MOTOR_FLUX_MAX_PU)) ||
+        !(model->inertia >= MFOC_ZERO &&
+          model->inertia <= MFOC_SCALAR(MFOC_MOTOR_INERTIA_MAX_PU))) {
         return MFOC_RESULT_OUT_OF_RANGE;
     }
 #if MFOC_FEEDBACK_ENABLE_SMO
@@ -139,7 +142,7 @@ mfoc_result_t mfoc_feedback_HfiStart(mfoc_feedback_t *feedback)
 #if MFOC_FEEDBACK_ENABLE_HFI && (MFOC_FEEDBACK_BACKEND == MFOC_FEEDBACK_HFI || \
     MFOC_FEEDBACK_BACKEND == MFOC_FEEDBACK_POSITION)
     feedback->hfi_mode = MFOC_FEEDBACK_HFI_INJECT;
-    mfoc_hfi_Init(&feedback->hfi);
+    mfoc_hfi_Reset(&feedback->hfi);
     feedback->hfi_output = (mfoc_hfi_output_t){0};
     return MFOC_RESULT_OK;
 #else
@@ -147,21 +150,6 @@ mfoc_result_t mfoc_feedback_HfiStart(mfoc_feedback_t *feedback)
     return MFOC_RESULT_INVALID_STATE;
 #endif
 }
-
-#if MFOC_FEEDBACK_ENABLE_HFI
-/** @brief Advance HFI or reset its history. @return True for a sampled frame. */
-static inline bool _mfoc_feedback_StepHfi(mfoc_feedback_t *feedback,
-    const mfoc_ab_t *current, const mfoc_ab_t *voltage)
-{
-    if (current == NULL) {
-        mfoc_hfi_Init(&feedback->hfi);
-        feedback->hfi_output = (mfoc_hfi_output_t){0};
-        return false;
-    }
-    mfoc_hfi_Step(&feedback->hfi, current, voltage, &feedback->hfi_output);
-    return true;
-}
-#endif
 
 /** @brief Execute enabled algorithms before selecting the control feedback.
  * @param feedback Instance. @param input Samples for model-based algorithms.
@@ -213,7 +201,7 @@ mfoc_result_t mfoc_feedback_Step(mfoc_feedback_t *feedback,
 #endif
 #if MFOC_FEEDBACK_ENABLE_HFI && MFOC_FEEDBACK_BACKEND != MFOC_FEEDBACK_HFI
     if (feedback->hfi_mode != MFOC_FEEDBACK_HFI_OFF) {
-        (void)_mfoc_feedback_StepHfi(feedback, current, voltage);
+        mfoc_hfi_Step(&feedback->hfi, current, voltage, &feedback->hfi_output);
 #if MFOC_FEEDBACK_BACKEND == MFOC_FEEDBACK_POSITION
         if (feedback->hfi_mode == MFOC_FEEDBACK_HFI_INJECT) {
             next.u_inject_ab = feedback->hfi_output.u_inject_ab;
@@ -233,9 +221,9 @@ mfoc_result_t mfoc_feedback_Step(mfoc_feedback_t *feedback,
     if (feedback->hfi_mode != MFOC_FEEDBACK_HFI_INJECT) {
         return MFOC_RESULT_INVALID_STATE;
     }
-    const bool sampled = _mfoc_feedback_StepHfi(feedback, current, voltage);
+    mfoc_hfi_Step(&feedback->hfi, current, voltage, &feedback->hfi_output);
     next.u_inject_ab = feedback->hfi_output.u_inject_ab;
-    if (!sampled || feedback->hfi.state == MFOC_HFI_FAILED) {
+    if (current == NULL || feedback->hfi.state == MFOC_HFI_FAILED) {
         return MFOC_RESULT_INVALID_STATE;
     }
     next.acquiring = !feedback->hfi_output.valid;

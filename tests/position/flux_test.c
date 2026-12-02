@@ -74,18 +74,10 @@ static void test_model_bounds(mfoc_feedback_t *feedback)
     model.pole_pairs = 0U;
     expect_out_of_range(feedback, &model);
 
-    /* Squaring 128 raw Q15 counts gives exactly half a raw count. */
-    assert(mfoc_feedback_SetMotorParamModel(feedback, &low) == MFOC_RESULT_OK);
+    /* Below the old half-count Q15 square threshold, model update still works. */
     model = low;
     model.flux = MFOC_SCALAR(127.0f / 32768.0f);
-#if defined(MFOC_NUMERIC_FIXED)
-    assert(feedback->flux.c.flux_sq == 1);
-    expect_out_of_range(feedback, &model);
-#else
-    assert(feedback->flux.c.flux_sq == low.flux * low.flux);
     assert(mfoc_feedback_SetMotorParamModel(feedback, &model) == MFOC_RESULT_OK);
-    assert(feedback->flux.c.flux_sq == model.flux * model.flux);
-#endif
 }
 
 /** @brief Verify invalid samples, reset and independent feedback selection.
@@ -108,8 +100,13 @@ int main(void)
     assert(fabsf(mfoc_to_float(flux.c.angle_step) - 0.02f) < 0.0001f);
     assert(fabsf(mfoc_to_float(flux.c.pll_ki_ts) - 0.01f) < 0.0001f);
     mfoc_flux_t saved = flux;
+    model.lq = MFOC_SCALAR(1.04f);
+    assert(mfoc_flux_Init(&flux, &cfg.flux, &model) == MFOC_RESULT_OK);
+    assert(fabsf(mfoc_to_float(flux.c.ls) - 1.02f) < 0.0001f);
+    flux = saved;
     model.lq = MFOC_HALF;
-    assert(mfoc_flux_Init(&flux, &cfg.flux, &model) != MFOC_RESULT_OK);
+    assert(mfoc_flux_Init(&flux, &cfg.flux, &model) ==
+           MFOC_RESULT_INVALID_ARGUMENT);
     assert(memcmp(&flux, &saved, sizeof(flux)) == 0);
     model.lq = MFOC_ONE;
     assert(mfoc_flux_Init(NULL, &cfg.flux, &model) == MFOC_RESULT_NULL);
@@ -153,20 +150,14 @@ int main(void)
     assert(!feedback.flux_output.valid);
     mfoc_feedback_t before = feedback;
     unsigned reads = position_reads;
-    /* SMO accepts this model, but FIXED Flux squared amplitude underflows. */
     model.rs = MFOC_HALF;
     model.flux = MFOC_SCALAR(0.0001f);
-#if defined(MFOC_NUMERIC_FIXED)
-    assert(mfoc_feedback_SetMotorParamModel(&feedback, &model) !=
-        MFOC_RESULT_OK);
-    assert(memcmp(&feedback, &before, sizeof(feedback)) == 0);
-#else
     model.lq = MFOC_HALF;
-    assert(mfoc_feedback_SetMotorParamModel(&feedback, &model) !=
-        MFOC_RESULT_OK);
+    assert(mfoc_feedback_SetMotorParamModel(&feedback, &model) ==
+           MFOC_RESULT_INVALID_ARGUMENT);
     assert(memcmp(&feedback, &before, sizeof(feedback)) == 0);
     model.lq = MFOC_ONE;
-#endif
+    assert(mfoc_feedback_SetMotorParamModel(&feedback, &model) == MFOC_RESULT_OK);
     model.flux = MFOC_ONE;
     assert(mfoc_feedback_SetMotorParamModel(&feedback, &model) ==
         MFOC_RESULT_OK);

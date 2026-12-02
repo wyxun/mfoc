@@ -34,6 +34,18 @@ typedef struct {
 #endif
 } mfoc_pi_t;
 
+/** @brief Calculate current PI gains offline by cancellation of the RL pole.
+ * @param rs Positive resistance PU. @param inductance Positive inductance PU.
+ * @param base_hz Electrical frequency base in Hz.
+ * @param sample_hz Current loop samples/s. @param bandwidth_hz Positive
+ * closed-loop bandwidth in Hz, at most sample_hz / 10.
+ * @param kp Proportional gain. @param ki_ts Integral gain per sample.
+ * @return OK, NULL, INVALID_ARGUMENT for aliased outputs or OUT_OF_RANGE.
+ * Both outputs retain their values on failure. */
+mfoc_result_t mfoc_pi_SuggestCurrentGains(mfoc_scalar_t rs,
+    mfoc_scalar_t inductance, mfoc_scalar_t base_hz, uint32_t sample_hz,
+    mfoc_scalar_t bandwidth_hz, mfoc_scalar_t *kp, mfoc_scalar_t *ki_ts);
+
 /** @brief Copy configuration and reset ui; failure leaves p unchanged.
  * @param p PI instance. @param c Gains and ordered limits.
  * @return OK, NULL, or INVALID_ARGUMENT for unordered limits. */

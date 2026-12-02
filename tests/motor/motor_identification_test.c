@@ -14,6 +14,30 @@
 
 static const mfoc_dq_t current_command = {-MFOC_HALF, MFOC_HALF};
 
+static void check_failure(const mfoc_identification_t *id,
+    mfoc_identification_fail_reason_t reason, mfoc_identification_stage_t stage)
+{
+    mfoc_identification_stage_t reported = MFOC_IDENTIFICATION_STAGE_COMPLETE;
+    assert(mfoc_identification_GetFailReason(id, &reported) == reason);
+    assert(reported == stage);
+    assert(mfoc_identification_GetFailReason(id, NULL) == reason);
+}
+
+static void expect_step_failure(mfoc_motor_t *motor)
+{
+    const unsigned writes = motor_port_fake.writes;
+#if MFOC_PWM_PRELOAD_DELAY
+    assert(mfoc_motor_Step(motor) == MFOC_RESULT_SAFETY);
+    assert(motor_port_fake.writes == writes && !motor_port_fake.enabled);
+#else
+    assert(mfoc_motor_Step(motor) == MFOC_RESULT_OK);
+    assert(motor_port_fake.writes == writes + 1U && motor_port_fake.enabled);
+    assert(motor_port_fake.duty.qU == MFOC_HALF);
+    assert(motor_port_fake.duty.qV == MFOC_HALF);
+    assert(motor_port_fake.duty.qW == MFOC_HALF);
+#endif
+}
+
 /** @brief Return the test drive's public Motor configuration. */
 static mfoc_motor_cfg_t motor_config(void)
 {
@@ -54,6 +78,10 @@ static void resistance(mfoc_result_t shutdown_status)
     /* Foreground position updates must survive the identification route. */
     assert(motor_port_fake.position_runs == 1U);
     mfoc_scalar_t applied_bus = MFOC_ONE;
+#if MFOC_PWM_PRELOAD_DELAY
+    mfoc_uvw_t previous_duty = motor_port_fake.duty;
+    mfoc_scalar_t previous_bus = MFOC_ONE;
+#endif
     /* Change bus during high-level settling, after the low window closes. */
     const unsigned bus_change = MFOC_IDENTIFICATION_SAMPLE_HZ *
         (MFOC_IDENTIFICATION_RS_ALIGN_MS + MFOC_IDENTIFICATION_RS_SETTLE_MS +
@@ -62,8 +90,15 @@ static void resistance(mfoc_result_t shutdown_status)
     mfoc_result_t rc = MFOC_RESULT_OK;
     for (unsigned n = 0U; n < 22000U && motor.state == MFOC_MOTOR_RUNNING; ++n) {
         mfoc_ab_t voltage = {0};
+#if MFOC_PWM_PRELOAD_DELAY
+        assert(mfoc_modulation_ModelVoltageAlphaBeta(&previous_duty,
+            previous_bus, &voltage) == MFOC_RESULT_OK);
+        previous_duty = motor_port_fake.duty;
+        previous_bus = applied_bus;
+#else
         assert(mfoc_modulation_ModelVoltageAlphaBeta(&motor_port_fake.duty,
             applied_bus, &voltage) == MFOC_RESULT_OK);
+#endif
         mfoc_scalar_t current = mfoc_from_float(
             mfoc_to_float(voltage.qAlpha) / 1.2f);
         motor_port_fake.current = (mfoc_uvw_t){current,
@@ -131,6 +166,21 @@ static void timeout(void)
     assert(motor.state == MFOC_MOTOR_FAULT);
     assert(mfoc_identification_GetStatus(&motor.identification) ==
         MFOC_IDENTIFICATION_ERROR);
+    check_failure(&motor.identification, MFOC_IDENTIFICATION_FAIL_TIMEOUT,
+                  MFOC_IDENTIFICATION_STAGE_ALIGN);
+    assert(mfoc_motor_ClearFault(&motor) == MFOC_RESULT_OK);
+    motor_port_fake.enable = MFOC_RESULT_IO;
+    assert(mfoc_motor_StartIdentification(&motor,
+        MFOC_IDENTIFICATION_RESISTANCE) == MFOC_RESULT_IO);
+    check_failure(&motor.identification, MFOC_IDENTIFICATION_FAIL_TIMEOUT,
+                  MFOC_IDENTIFICATION_STAGE_ALIGN);
+    assert(mfoc_motor_ClearFault(&motor) == MFOC_RESULT_OK);
+    motor_port_fake.enable = MFOC_RESULT_OK;
+    assert(mfoc_motor_StartIdentification(&motor,
+        MFOC_IDENTIFICATION_RESISTANCE) == MFOC_RESULT_OK);
+    check_failure(&motor.identification, MFOC_IDENTIFICATION_FAIL_NONE,
+                  MFOC_IDENTIFICATION_STAGE_NONE);
+    assert(mfoc_motor_Stop(&motor) == MFOC_RESULT_OK);
 }
 
 /** @brief Manual stop cancels capture; a sampling failure disables PWM.
@@ -217,17 +267,19 @@ static void rs_overcurrent(mfoc_identification_rs_level_t level,
     }
     assert(mfoc_motor_Run(&motor) == MFOC_RESULT_OK);
     assert(motor.identification.stage == MFOC_IDENTIFICATION_STAGE_RS);
-    if (level == MFOC_IDENTIFICATION_RS_HIGH) {
-        for (unsigned n = 0; n < settle + samples; ++n) {
-            assert(mfoc_motor_Step(&motor) == MFOC_RESULT_OK);
-        }
+    const mfoc_identification_rs_t *rs = &motor.identification.work.rs;
+    const unsigned preload_frames = 2U * MFOC_PWM_PRELOAD_DELAY;
+    for (unsigned n = 0; n < settle + samples + preload_frames &&
+         rs->level != level; ++n) {
+        assert(mfoc_motor_Step(&motor) == MFOC_RESULT_OK);
     }
     assert(motor.identification.work.rs.level == level);
     const mfoc_scalar_t limit = MFOC_SCALAR(MFOC_IDENTIFICATION_RS_CURRENT_MAX);
     const mfoc_scalar_t edge = sign > 0 ? limit : -limit;
     motor_port_fake.current = (mfoc_uvw_t){edge, -edge / 2, -edge / 2};
     const unsigned accepted = mixed_axes ? settle : settle - 1U;
-    for (unsigned n = 0; n < accepted; ++n) {
+    for (unsigned n = 0; n < accepted + preload_frames &&
+         rs->count < accepted; ++n) {
         assert(mfoc_motor_Step(&motor) == MFOC_RESULT_OK);
     }
     assert(motor.identification.work.rs.count == accepted);
@@ -246,14 +298,9 @@ static void rs_overcurrent(mfoc_identification_rs_level_t level,
 #endif
         motor_port_fake.current = (mfoc_uvw_t){over, -over / 2, -over / 2};
     }
-    const unsigned writes = motor_port_fake.writes;
-    assert(mfoc_motor_Step(&motor) == MFOC_RESULT_OK);
+    expect_step_failure(&motor);
     assert(motor.identification.state == MFOC_IDENTIFICATION_ERROR);
     assert(motor.identification.work.rs.count == accepted);
-    assert(motor_port_fake.writes == writes + 1U && motor_port_fake.enabled);
-    assert(motor_port_fake.duty.qU == MFOC_HALF);
-    assert(motor_port_fake.duty.qV == MFOC_HALF);
-    assert(motor_port_fake.duty.qW == MFOC_HALF);
     assert(mfoc_motor_Run(&motor) == MFOC_RESULT_SAFETY);
     assert(!motor_port_fake.enabled && motor.state == MFOC_MOTOR_FAULT);
     mfoc_motor_params_t result = {.rs = MFOC_ONE};
@@ -276,10 +323,7 @@ static void instance_current_limit(void)
     assert(mfoc_motor_Start(&motor) == MFOC_RESULT_OK);
     motor_port_fake.current = (mfoc_uvw_t){
         MFOC_SCALAR(0.0625f), MFOC_SCALAR(-0.03125f), MFOC_SCALAR(-0.03125f)};
-    assert(mfoc_motor_Step(&motor) == MFOC_RESULT_OK);
-    assert(motor_port_fake.duty.qU == MFOC_HALF);
-    assert(motor_port_fake.duty.qV == MFOC_HALF);
-    assert(motor_port_fake.duty.qW == MFOC_HALF);
+    expect_step_failure(&motor);
     assert(mfoc_motor_Run(&motor) == MFOC_RESULT_SAFETY);
     assert(!motor_port_fake.enabled);
 }
@@ -384,14 +428,17 @@ static void lost_pulse_interval(void)
     motor.identification.work.inductance =
         (mfoc_identification_inductance_series_t){0};
     assert(mfoc_motor_Step(&motor) == MFOC_RESULT_OK);
+#if MFOC_PWM_PRELOAD_DELAY
+    assert(motor.identification.work.inductance.count == 0U);
+    assert(mfoc_motor_Step(&motor) == MFOC_RESULT_OK);
+#endif
     assert(motor.identification.work.inductance.count == 1U);
     motor.previous_voltage_ab_valid = false;
-    assert(mfoc_motor_Step(&motor) == MFOC_RESULT_OK);
+    expect_step_failure(&motor);
     assert(motor.identification.work.inductance.count == 1U);
-    assert(motor_port_fake.duty.qU == MFOC_HALF);
-    assert(motor_port_fake.duty.qV == MFOC_HALF);
-    assert(motor_port_fake.duty.qW == MFOC_HALF);
     assert(mfoc_motor_Run(&motor) == MFOC_RESULT_SAFETY);
+    check_failure(&motor.identification, MFOC_IDENTIFICATION_FAIL_UNOBSERVABLE,
+                  MFOC_IDENTIFICATION_STAGE_LQ);
 }
 
 /** @brief Rotation and L pulses require the compiled experiment time base. */
@@ -439,7 +486,8 @@ static void rotating_overcurrent(void)
     motor.identification.stage = MFOC_IDENTIFICATION_STAGE_FLUX;
     motor.identification.work.rotating.i_ref = current_command;
     motor_port_fake.current = (mfoc_uvw_t){MFOC_HALF, -MFOC_HALF, 0};
-    assert(mfoc_motor_Step(&motor) == MFOC_RESULT_OK);
+    expect_step_failure(&motor);
+#if !MFOC_PWM_PRELOAD_DELAY
     for (unsigned tick = 0; tick < 3U; ++tick) {
         assert(motor_port_fake.duty.qU == MFOC_HALF);
         assert(motor_port_fake.duty.qV == MFOC_HALF);
@@ -449,9 +497,12 @@ static void rotating_overcurrent(void)
     }
     assert(motor.current_cmd.qD == current_command.qD);
     assert(motor.current_cmd.qQ == current_command.qQ);
+#endif
     assert(motor_port_fake.feedback_reads == 0U);
     assert(mfoc_identification_GetStatus(&motor.identification) ==
         MFOC_IDENTIFICATION_ERROR);
+    check_failure(&motor.identification, MFOC_IDENTIFICATION_FAIL_OVERCURRENT,
+                  MFOC_IDENTIFICATION_STAGE_FLUX);
     assert(mfoc_motor_Run(&motor) == MFOC_RESULT_SAFETY);
     assert(!motor_port_fake.enabled && motor.state == MFOC_MOTOR_FAULT);
 }
@@ -468,10 +519,7 @@ static void rotation_timeout_before_shutdown(void)
     motor_port_fake.time_ms += MFOC_IDENTIFICATION_STAGE_TIMEOUT_MS;
     assert(mfoc_identification_Run(id) == MFOC_FSM_FAILED);
     /* Model the IRQ between the failed Run and Motor's physical shutdown. */
-    assert(mfoc_motor_Step(&motor) == MFOC_RESULT_OK);
-    assert(motor_port_fake.duty.qU == MFOC_HALF);
-    assert(motor_port_fake.duty.qV == MFOC_HALF);
-    assert(motor_port_fake.duty.qW == MFOC_HALF);
+    expect_step_failure(&motor);
     assert(mfoc_motor_Run(&motor) == MFOC_RESULT_SAFETY);
     assert(!motor_port_fake.enabled);
 }
@@ -558,13 +606,51 @@ static void foreground_error(void)
     mfoc_motor_t motor = {0};
     setup(&motor);
     motor.identification.state = MFOC_IDENTIFICATION_ERROR;
-    assert(mfoc_motor_Step(&motor) == MFOC_RESULT_OK);
-    assert(motor_port_fake.duty.qU == MFOC_HALF);
-    assert(motor_port_fake.duty.qV == MFOC_HALF);
-    assert(motor_port_fake.duty.qW == MFOC_HALF);
-    assert(motor.state == MFOC_MOTOR_RUNNING);
+    expect_step_failure(&motor);
     assert(mfoc_motor_Run(&motor) == MFOC_RESULT_SAFETY);
     assert(!motor_port_fake.enabled && motor.state == MFOC_MOTOR_FAULT);
+}
+
+/* Feed a frozen rotation window with independently selected EMF and speed. */
+static void rotation_failure(mfoc_identification_fail_reason_t reason,
+                             mfoc_scalar_t emf, uint32_t previous_angle)
+{
+    mfoc_identification_t id = {
+        .state = MFOC_IDENTIFICATION_RUNNING,
+        .stage = MFOC_IDENTIFICATION_STAGE_FLUX,
+        .current_limit = MFOC_ONE,
+        .work.rotating = {.speed_max = MFOC_SCALAR(0.05f), .observer = {
+            .baseline = true, .angle_valid = true,
+            .previous_angle = {previous_angle},
+        }},
+    };
+    const mfoc_ab_t current = {0};
+    const mfoc_ab_t voltage = {.qBeta = emf};
+    const mfoc_identification_input_t sample = {
+        .i_ab_k = &current, .u_ab_previous = &voltage,
+    };
+    mfoc_identification_output_t output;
+    for (unsigned k = 0; k < MFOC_ROTATION_BLOCK; ++k) {
+        (void)mfoc_identification_Step(&id, &sample, &output);
+    }
+    check_failure(&id, reason, MFOC_IDENTIFICATION_STAGE_FLUX);
+}
+
+/* Zero residual after a complete flux capture is outside the physical range. */
+static void flux_result_out_of_range(void)
+{
+    mfoc_identification_t id = {
+        .state = MFOC_IDENTIFICATION_RUNNING,
+        .operation = MFOC_IDENTIFICATION_FLUX,
+        .stage = MFOC_IDENTIFICATION_STAGE_ROTATION_FINISH,
+        .stage_done = true,
+        .work.rotating.flux = {.sum_speed = MFOC_ONE,
+            .count = (uint64_t)MFOC_IDENTIFICATION_ROTATION_FLUX_MS *
+                MFOC_IDENTIFICATION_SAMPLE_HZ / (1000U * MFOC_ROTATION_BLOCK)},
+    };
+    assert(mfoc_identification_Run(&id) == MFOC_FSM_FAILED);
+    check_failure(&id, MFOC_IDENTIFICATION_FAIL_OUT_OF_RANGE,
+                  MFOC_IDENTIFICATION_STAGE_ROTATION_FINISH);
 }
 
 /** @brief Exercise both Motor identification terminal paths. @return Zero. */
@@ -595,6 +681,12 @@ int main(void)
     armed_in_idle();
     terminal_handoff();
     foreground_error();
+    rotation_failure(MFOC_IDENTIFICATION_FAIL_LOW_EMF, MFOC_ZERO, 0U);
+    rotation_failure(MFOC_IDENTIFICATION_FAIL_NOT_STEADY,
+                     MFOC_SCALAR(0.016f), 0U);
+    rotation_failure(MFOC_IDENTIFICATION_FAIL_OVERSPEED,
+                     MFOC_SCALAR(0.016f), UINT32_C(0xf0000000));
+    flux_result_out_of_range();
     puts("Motor experiment limits, handoff, shutdown and timeout passed");
     return 0;
 }

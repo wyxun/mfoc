@@ -100,13 +100,28 @@ static void check_incompatible_models(mfoc_motor_t *motor,
     mfoc_result_t error = mfoc_ekf_Init(&ekf, &motor->feedback.ekf_cfg, &bad);
     assert(error == MFOC_RESULT_INVALID_ARGUMENT);
 #else
-    bad.flux = MFOC_SCALAR(0.001f); /* Squared flux rounds to zero. */
+    const mfoc_scalar_t saved_kp = motor->feedback.flux_cfg.pll_kp;
+    motor->feedback.flux_cfg.pll_kp = MFOC_SCALAR(4);
+    bad.flux = 1; /* One raw count: normalized PLL gain exceeds int32 Q15. */
     mfoc_result_t error = mfoc_flux_Init(&flux, &motor->feedback.flux_cfg, &bad);
     assert(error == MFOC_RESULT_OUT_OF_RANGE);
 #endif
     assert(mfoc_smo_Init(&smo, &motor->feedback.smo_cfg, &bad) ==
            MFOC_RESULT_OK);
     expect_rejection(motor, &bad, error);
+#if defined(MFOC_NUMERIC_FIXED)
+    motor->feedback.flux_cfg.pll_kp = saved_kp;
+#if defined(MFOC_TEST_INTEGRATED_OBSERVER)
+    mfoc_motor_t small_motor = *motor;
+    mfoc_motor_params_t small = *model;
+    small.flux = MFOC_SCALAR(0.001f);
+    assert(mfoc_smo_Init(&smo, &small_motor.feedback.smo_cfg, &small) == MFOC_RESULT_OK);
+    assert(mfoc_flux_Init(&flux, &small_motor.feedback.flux_cfg, &small) == MFOC_RESULT_OK);
+    assert(mfoc_motor_ApplyModel(&small_motor, &small) == MFOC_RESULT_OK);
+    assert(small_motor.params.flux == small.flux);
+    assert(small_motor.feedback.flux.c.pll_kp == flux.c.pll_kp);
+#endif
+#endif
 }
 
 /* Step 1 submits voltage. Step 2 is the first model-dependent sample. */

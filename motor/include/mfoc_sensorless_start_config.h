@@ -6,6 +6,11 @@
 #define MFOC_SENSORLESS_START_CONFIG_H
 
 #include "mfoc_motor_config.h"
+#include "mfoc_sensorless_start.h"
+
+/** @brief Prepare Motor's scratch startup state; zero fields use defaults. */
+mfoc_result_t mfoc_sensorless_start_Prepare(mfoc_sensorless_start_t *s,
+    uint32_t fs, const mfoc_sensorless_start_cfg_t *cfg);
 
 /* Handover speed/window are in PU, angles are in electrical turns. */
 #ifndef MFOC_START_MIN_SPEED_PU

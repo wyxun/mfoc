@@ -44,6 +44,7 @@ static void feedback_position(void)
     mfoc_feedback_output_t out = {0};
     mfoc_hall_cfg_t board_cfg = cfg;
     board_cfg.electrical_speed_base_hz = MFOC_SCALAR(400.0f);
+    board_cfg.timeout_policy = MFOC_HALL_TIMEOUT_FAULT;
     assert(mfoc_hall_Init(&board_hall, &board_cfg, TICK_HZ) == MFOC_RESULT_OK);
     assert(mfoc_feedback_Init(&feedback, &settings, &model) == MFOC_RESULT_OK);
     assert(mfoc_hall_OnEdge(&board_hall, 1U, 0U) == MFOC_RESULT_OK);
@@ -140,7 +141,9 @@ static void stale_and_reacquisition(void)
 {
     mfoc_hall_t hall = {0};
     mfoc_tick_t now = UINT64_C(0x1fffffff0);
-    assert(mfoc_hall_Init(&hall, &cfg, TICK_HZ) == MFOC_RESULT_OK);
+    mfoc_hall_cfg_t fault_cfg = cfg;
+    fault_cfg.timeout_policy = MFOC_HALL_TIMEOUT_FAULT;
+    assert(mfoc_hall_Init(&hall, &fault_cfg, TICK_HZ) == MFOC_RESULT_OK);
     assert(mfoc_hall_OnEdge(&hall, 1U, now) == MFOC_RESULT_OK);
     expect_position(&hall, now, 0xf8000000U, 0.0f);
     now += 1000U;
@@ -154,6 +157,7 @@ static void stale_and_reacquisition(void)
     expect_failure(&hall, now, MFOC_RESULT_SAFETY);
     assert(mfoc_hall_OnEdge(&hall, 5U, now) == MFOC_RESULT_OK);
     expect_failure(&hall, now, MFOC_RESULT_SAFETY);
+    ++now;
     assert(mfoc_hall_OnEdge(&hall, 4U, now) == MFOC_RESULT_OK);
     expect_position(&hall, now, 0x50000000U, 0.0f);
     now += 1000U;
@@ -162,6 +166,144 @@ static void stale_and_reacquisition(void)
     now += 2000U;
     assert(mfoc_hall_OnEdge(&hall, 2U, now) == MFOC_RESULT_OK);
     expect_position(&hall, now, 0x90000000U, 0.5f);
+}
+
+/** @brief Hold the sector through standstill and restart in both directions. */
+static void zero_speed_hold(void)
+{
+    mfoc_hall_t hall = {0};
+    mfoc_tick_t now = 0U;
+    assert(mfoc_hall_Init(&hall, &cfg, TICK_HZ) == MFOC_RESULT_OK);
+    assert(mfoc_hall_OnEdge(&hall, 1U, now) == MFOC_RESULT_OK);
+    for (unsigned step = 0U; step <= 100000U; ++step) {
+        now = (mfoc_tick_t)step * TICK_HZ / 20000U;
+        expect_position(&hall, now, 0xf8000000U, 0.0f);
+    }
+
+    assert(mfoc_hall_OnEdge(&hall, 5U, now) == MFOC_RESULT_OK);
+    expect_position(&hall, now, 0x20000000U, 0.0f);
+    now += 32000U;
+    assert(mfoc_hall_OnEdge(&hall, 4U, now) == MFOC_RESULT_OK);
+    now += 32000U;
+    assert(mfoc_hall_OnEdge(&hall, 6U, now) == MFOC_RESULT_OK);
+    expect_position(&hall, now, 0x70000000U, 0.0625f);
+
+    now += 16000U;
+    assert(mfoc_hall_OnEdge(&hall, 4U, now) == MFOC_RESULT_OK);
+    expect_position(&hall, now, 0x70000000U, 0.0f);
+    now += 32000U;
+    assert(mfoc_hall_OnEdge(&hall, 5U, now) == MFOC_RESULT_OK);
+    expect_position(&hall, now + TIMEOUT_TICKS, 0x10000000U, -0.0625f);
+    expect_position(&hall, now + TIMEOUT_TICKS + 1U, 0x10000000U, 0.0f);
+    expect_position(&hall, now + 5U * TICK_HZ, 0x10000000U, 0.0f);
+}
+
+/** @brief Freeze an interior predicted angle at the exact timeout boundary. */
+static void hold_at_timeout_boundary(void)
+{
+    mfoc_hall_t hall = {0};
+    mfoc_angle_t angle = {0U};
+    mfoc_scalar_t speed = MFOC_ZERO;
+    const mfoc_tick_t last = 40001U;
+    const mfoc_tick_t cutoff = last + TIMEOUT_TICKS;
+    assert(mfoc_hall_Init(&hall, &cfg, TICK_HZ) == MFOC_RESULT_OK);
+    assert(mfoc_hall_OnEdge(&hall, 1U, 0U) == MFOC_RESULT_OK);
+    assert(mfoc_hall_OnEdge(&hall, 5U, 1U) == MFOC_RESULT_OK);
+    assert(mfoc_hall_OnEdge(&hall, 4U, last) == MFOC_RESULT_OK);
+    expect_failure(&hall, last - 1U, MFOC_RESULT_SAFETY);
+    assert(mfoc_hall_Step(&hall, cutoff, &angle, &speed) == MFOC_RESULT_OK);
+    assert(speed > MFOC_ZERO);
+    assert(angle.wBam32 > 0x30000000U && angle.wBam32 < 0x70000000U);
+    expect_position(&hall, cutoff + 1U, angle.wBam32, 0.0f);
+    expect_position(&hall, cutoff + UINT64_C(0x100000000),
+                    angle.wBam32, 0.0f);
+}
+
+/** @brief Reject the same illegal transitions before and after a timeout. */
+static void invalid_after_timeout(void)
+{
+    const uint8_t code[] = {0U, 7U, 4U};
+    for (unsigned policy = 0U; policy <= 1U; ++policy) {
+        mfoc_hall_cfg_t settings = cfg;
+        settings.timeout_policy = (mfoc_hall_timeout_policy_t)policy;
+        for (unsigned n = 0U; n < sizeof(code) / sizeof(code[0]); ++n) {
+            mfoc_hall_t hall = {0};
+            assert(mfoc_hall_Init(&hall, &settings, TICK_HZ) == MFOC_RESULT_OK);
+            assert(mfoc_hall_OnEdge(&hall, 1U, 0U) == MFOC_RESULT_OK);
+            const mfoc_tick_t stale = TIMEOUT_TICKS + 1U;
+            assert(mfoc_hall_OnEdge(&hall, 1U, stale) == MFOC_RESULT_OK);
+            assert(mfoc_hall_OnEdge(&hall, code[n], stale + 1U) ==
+                   MFOC_RESULT_SAFETY);
+            expect_failure(&hall, stale + 1U, MFOC_RESULT_INVALID_STATE);
+        }
+
+        mfoc_hall_t hall = {0};
+        assert(mfoc_hall_Init(&hall, &settings, TICK_HZ) == MFOC_RESULT_OK);
+        assert(mfoc_hall_OnEdge(&hall, 1U, 0U) == MFOC_RESULT_OK);
+        const mfoc_tick_t stale = TIMEOUT_TICKS + 1U;
+        assert(mfoc_hall_OnEdge(&hall, 5U, stale) == MFOC_RESULT_OK);
+        assert(mfoc_hall_OnEdge(&hall, 4U, stale) == MFOC_RESULT_SAFETY);
+        expect_failure(&hall, stale, MFOC_RESULT_INVALID_STATE);
+    }
+}
+
+/** @brief Filter edge-speed ripple from errors in the calibrated Hall table. */
+static void speed_filter(void)
+{
+    mfoc_hall_cfg_t settings = cfg;
+    mfoc_hall_t hall[2] = {0};
+    float min_speed[2] = {1.0f, 1.0f};
+    float max_speed[2] = {0.0f, 0.0f};
+    for (unsigned n = 0U; n < 6U; ++n) {
+        /* The calibrated table is uniformly spaced at 60 electrical degrees. */
+        settings.sectors[n].start.wBam32 =
+            (uint32_t)(((uint64_t)n << 32U) / 6U);
+    }
+    assert(mfoc_hall_Init(&hall[0], &settings, TICK_HZ) == MFOC_RESULT_OK);
+    settings.speed_filter_alpha = MFOC_SCALAR(0.25f);
+    assert(mfoc_hall_Init(&hall[1], &settings, TICK_HZ) == MFOC_RESULT_OK);
+
+    mfoc_tick_t now = 0U;
+    for (unsigned n = 0U; n < 72U; ++n) {
+        /* A two-pole-pair rotor at constant speed crosses physical edges
+         * shifted by alternating +/-5 mechanical degrees. At 100 ticks per
+         * electrical degree this yields alternating 8000/4000 tick spans. */
+        if (n > 0U) { now += n % 2U == 1U ? 8000U : 4000U; }
+        for (unsigned i = 0U; i < 2U; ++i) {
+            const uint8_t code = settings.sectors[n % 6U].code;
+            mfoc_angle_t angle = {0U};
+            mfoc_scalar_t speed = MFOC_ZERO;
+            assert(mfoc_hall_OnEdge(&hall[i], code, now) == MFOC_RESULT_OK);
+            assert(mfoc_hall_Step(&hall[i], now, &angle, &speed) ==
+                   MFOC_RESULT_OK);
+            if (n >= 60U) {
+                min_speed[i] = fminf(min_speed[i], mfoc_to_float(speed));
+                max_speed[i] = fmaxf(max_speed[i], mfoc_to_float(speed));
+            }
+        }
+    }
+    const float raw_ripple = max_speed[0] - min_speed[0];
+    const float filtered_ripple = max_speed[1] - min_speed[1];
+    assert(raw_ripple > 0.1f);
+    assert(filtered_ripple <= 0.5f * raw_ripple);
+    printf("Hall speed ripple %.6f -> %.6f PU (alpha 0.25)\n",
+           raw_ripple, filtered_ripple);
+
+    now += 8000U;
+    assert(mfoc_hall_OnEdge(&hall[1], settings.sectors[4].code, now) ==
+           MFOC_RESULT_OK);
+    expect_position(&hall[1], now, settings.sectors[5].start.wBam32, 0.0f);
+    mfoc_angle_t angle = {0U};
+    mfoc_scalar_t speed = MFOC_ZERO;
+    now += 8000U;
+    assert(mfoc_hall_OnEdge(&hall[1], settings.sectors[3].code, now) ==
+           MFOC_RESULT_OK);
+    assert(mfoc_hall_Step(&hall[1], now, &angle, &speed) == MFOC_RESULT_OK);
+    assert(speed < MFOC_ZERO);
+    now += TIMEOUT_TICKS + 1U;
+    assert(mfoc_hall_OnEdge(&hall[1], settings.sectors[2].code, now) ==
+           MFOC_RESULT_OK);
+    expect_position(&hall[1], now, 0x6aaaaaaaU, 0.0f);
 }
 
 /** @brief A delayed capture cannot invalidate or rewind a newer position.
@@ -223,7 +365,7 @@ static void configuration(void)
     mfoc_hall_t hall = {0};
     assert(mfoc_hall_Init(&hall, &cfg, TICK_HZ) == MFOC_RESULT_OK);
     assert(mfoc_hall_OnEdge(&hall, 5U, 100U) == MFOC_RESULT_OK);
-    for (unsigned n = 0U; n < 9U; ++n) {
+    for (unsigned n = 0U; n < 12U; ++n) {
         mfoc_hall_cfg_t bad = cfg;
         uint32_t hz = TICK_HZ;
         switch (n) {
@@ -251,6 +393,9 @@ static void configuration(void)
             bad.sectors[4].start.wBam32 = 0xc0000000U;
             bad.sectors[5].start.wBam32 = 0xe0000000U;
             break;
+        case 8U: bad.speed_filter_alpha = -MFOC_HALF; break;
+        case 9U: bad.speed_filter_alpha = MFOC_SCALAR(1.25f); break;
+        case 10U: bad.timeout_policy = (mfoc_hall_timeout_policy_t)2; break;
         default: hz = 0U; break;
         }
         assert(mfoc_hall_Init(&hall, &bad, hz) != MFOC_RESULT_OK);
@@ -272,6 +417,10 @@ int main(void)
 {
     rotation();
     stale_and_reacquisition();
+    zero_speed_hold();
+    hold_at_timeout_boundary();
+    invalid_after_timeout();
+    speed_filter();
     delayed_event();
     invalid_edges();
     delayed_after_fault();

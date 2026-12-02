@@ -50,6 +50,8 @@ typedef struct {
     mfoc_hall_sector_t sectors[6];
     volatile mfoc_hall_sample_t samples[2];
     volatile uint8_t published;
+    uint8_t timeout_policy; /**< Validated mfoc_hall_timeout_policy_t. */
+    mfoc_scalar_t speed_filter_alpha;
     mfoc_tick_t last_event_tick; /**< Writer clock, including invalid edges. */
     uint32_t tick_hz;
     uint32_t timeout_ticks;
@@ -78,7 +80,9 @@ mfoc_result_t mfoc_hall_OnEdge(mfoc_hall_t *hall, uint8_t code,
 /** @brief Extrapolate within the measured sector, preserving outputs on error.
  * @param hall Initialized instance. @param now Current capture-clock tick.
  * @param angle Electrical BAM32. @param speed Measured electrical speed PU.
- * @return OK, INVALID_STATE before acquisition, or SAFETY after timeout.
+ * @return OK, INVALID_STATE before acquisition, or SAFETY for a stale
+ * sample under FAULT policy or an invalid clock. The default policy
+ * holds the angle at timeout and reports zero speed.
  * Valid pointers are required. The first level yields its midpoint at zero
  * speed. Two successive edges in one direction establish measured speed. */
 mfoc_result_t mfoc_hall_Step(const mfoc_hall_t *hall, mfoc_tick_t now,

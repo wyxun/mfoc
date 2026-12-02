@@ -82,6 +82,18 @@ static void init_validation(void)
     tuning.max_speed_var = 0.0f;
     rejected(&tuning, &model);
     mfoc_motor_params_t motor = model;
+    motor.ld = 1.0f;
+    motor.lq = 0.95f;
+    assert(mfoc_ekf_Init(&ekf, &cfg, &motor) == MFOC_RESULT_OK);
+    assert(fabsf(ekf.c.ku - 6.2831853f * ekf.c.kt / 0.975f) < 1e-6f);
+    motor.lq = nextafterf(motor.lq, 0.0f);
+    rejected(&cfg, &motor);
+    motor.lq = NAN;
+    rejected(&cfg, &motor);
+    tuning = cfg;
+    tuning.saliency_tol = NAN;
+    rejected(&tuning, &model);
+    motor = model;
     motor.rs = 0.0f;
     rejected(&cfg, &motor);
     motor = model;

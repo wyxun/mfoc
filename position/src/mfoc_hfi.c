@@ -6,64 +6,115 @@
  */
 #include "mfoc_hfi.h"
 #include "mfoc_trig.h"
+#include "mfoc_observer_math.h"
 #include <limits.h>
 #include <stddef.h>
+#include <string.h>
 
-/* BAM32 phase gain: phase increment per speed PU per ISR sample. */
-#if defined(MFOC_NUMERIC_FIXED)
-#define MFOC_HFI_PHASE_GAIN \
-    (INT64_C(4294967296) * MFOC_HFI_SPEED_BASE_HZ / MFOC_HFI_SAMPLE_HZ)
-#else
-#define MFOC_HFI_PHASE_GAIN \
-    (4294967296.0f * MFOC_HFI_SPEED_BASE_HZ / MFOC_HFI_SAMPLE_HZ)
-#endif
+#define MFOC_HFI_SAMPLES(ms) ((uint64_t)MFOC_HFI_SAMPLE_HZ * (ms) / 1000U)
 
-#define MFOC_HFI_STARTUP_SAMPLES \
-    (MFOC_HFI_SAMPLE_HZ * MFOC_HFI_STARTUP_MS / 1000U)
-
-#if MFOC_HFI_ENABLE_POLARITY
-#define MFOC_HFI_REST_SAMPLES \
-    (MFOC_HFI_SAMPLE_HZ * MFOC_HFI_REST_MS / 1000U)
-#define MFOC_HFI_POLARITY_MIN_VOLTAGE_SUM \
-    (MFOC_HFI_POLARITY_VOLTAGE * \
-     (mfoc_scalar_t)MFOC_HFI_POLARITY_SAMPLES / 2)
-
-#if MFOC_PWM_PRELOAD_DELAY
+#if MFOC_HFI_ENABLE_POLARITY && MFOC_PWM_PRELOAD_DELAY
 #define MFOC_HFI_TAG_POSITIVE (MFOC_HFI_CARRIER_SAMPLES + 1U)
 #define MFOC_HFI_TAG_NEGATIVE (MFOC_HFI_CARRIER_SAMPLES + 2U)
-#endif
-
-#if defined(MFOC_NUMERIC_FIXED)
-#define MFOC_HFI_POLARITY_CURRENT_SQ_MAX \
-    ((int64_t)MFOC_HFI_POLARITY_CURRENT_MAX * \
-     MFOC_HFI_POLARITY_CURRENT_MAX)
-#else
-#define MFOC_HFI_POLARITY_CURRENT_SQ_MAX \
-    (MFOC_HFI_POLARITY_CURRENT_MAX * MFOC_HFI_POLARITY_CURRENT_MAX)
-#endif
-#endif
-
-#if defined(MFOC_NUMERIC_FIXED)
-#define MFOC_HFI_SPEED_INTEGRAL_MAX \
-    ((int64_t)MFOC_HFI_SPEED_MAX * MFOC_Q_SCALE)
 #endif
 
 /* Products stay wide until normalization: small HF signals would disappear
  * if each Q30 product were truncated to Q15 before the subtraction. With the
  * documented sample bounds, products and Q15 ratio numerators fit int64_t. */
-#if defined(MFOC_NUMERIC_FIXED)
-typedef int64_t mfoc_hfi_product_t;
-#define MFOC_HFI_RATIO_SCALE MFOC_Q_SCALE
-#else
-typedef float mfoc_hfi_product_t;
-#define MFOC_HFI_RATIO_SCALE 1.0f
-#endif
 
-/** @brief Clear the electrical estimate.
- * @param hfi Valid instance. @return None. */
+/* BAM32 increment per speed PU per sample; integer gain on FIXED. */
+#define MFOC_HFI_PHASE_GAIN ((mfoc_observer_wide_t)UINT64_C(4294967296) * \
+    MFOC_HFI_SPEED_BASE_HZ / MFOC_HFI_SAMPLE_HZ)
+
+_Static_assert(MFOC_HFI_UNLOCK_CYCLES > 0U &&
+    MFOC_HFI_UNLOCK_CYCLES <= UINT16_MAX, "HFI unlock limit must fit uint16_t");
+
+static bool _mfoc_hfi_Resolve(mfoc_hfi_tuning_t *c,
+    const mfoc_hfi_cfg_t *cfg, bool validate)
+{
+#define CONFIG(field, fallback) \
+    ((cfg != NULL && cfg->field != 0) ? cfg->field : (fallback))
+#define PICK(field, fallback, check) \
+    c->field = CONFIG(field, fallback); \
+    if (validate && !(check)) { return false; }
+#define PU(field, fallback, max) \
+    PICK(field, fallback, c->field >= MFOC_ZERO && c->field <= MFOC_SCALAR(max))
+#if defined(MFOC_NUMERIC_FIXED)
+    const int64_t max_speed = (INT64_C(2147483648) * MFOC_Q_SCALE - 1) /
+        MFOC_HFI_PHASE_GAIN;
+#endif
+    PICK(voltage, MFOC_HFI_VOLTAGE,
+        c->voltage > MFOC_ZERO && c->voltage <= MFOC_SCALAR(4.0f))
+    PU(response_min, MFOC_HFI_RESPONSE_MIN, 16.0f)
+    PU(saliency_min, MFOC_HFI_SALIENCY_MIN, 2.0f)
+    PICK(saliency_sign, MFOC_HFI_SALIENCY_SIGN,
+        c->saliency_sign == 1 || c->saliency_sign == -1)
+    PICK(pll_kp, MFOC_HFI_PLL_KP,
+        c->pll_kp >= MFOC_ZERO && c->pll_kp < MFOC_SCALAR(4.0f))
+    PICK(pll_ki, MFOC_HFI_PLL_KI,
+        c->pll_ki >= MFOC_ZERO && mfoc_scalar_is_finite(c->pll_ki))
+#if defined(MFOC_NUMERIC_FIXED)
+    PICK(speed_max, MFOC_HFI_SPEED_MAX,
+        c->speed_max > MFOC_ZERO && c->speed_max <= max_speed)
+#else
+    PICK(speed_max, MFOC_HFI_SPEED_MAX, c->speed_max > MFOC_ZERO &&
+        c->speed_max * MFOC_HFI_PHASE_GAIN < 2147483648.0f)
+#endif
+    PU(lock_error, MFOC_HFI_LOCK_ERROR, 0.25f)
+    PICK(lock_cycles, MFOC_HFI_LOCK_CYCLES, c->lock_cycles != 0U)
+    PICK(unlock_limit, MFOC_HFI_UNLOCK_CYCLES, true)
+    const uint64_t startup = MFOC_HFI_SAMPLES(CONFIG(startup_ms, MFOC_HFI_STARTUP_MS));
+    if (validate && startup >= UINT32_MAX) { return false; }
+    c->startup_samples = (uint32_t)startup;
+#if MFOC_HFI_ENABLE_POLARITY
+    PICK(polarity_voltage, MFOC_HFI_POLARITY_VOLTAGE,
+        c->polarity_voltage > MFOC_ZERO && c->polarity_voltage <= MFOC_SCALAR(4.0f))
+    PICK(polarity_sign, MFOC_HFI_POLARITY_SIGN,
+        c->polarity_sign == 1 || c->polarity_sign == -1)
+    PU(polarity_contrast, MFOC_HFI_POLARITY_CONTRAST, 1.0f)
+    PICK(polarity_pairs, MFOC_HFI_POLARITY_PAIRS, c->polarity_pairs != 0U)
+    PICK(polarity_current_max, MFOC_HFI_POLARITY_CURRENT_MAX,
+        c->polarity_current_max > MFOC_ZERO &&
+        c->polarity_current_max <= MFOC_SCALAR(1.41421356f))
+    /* Two pulse voltage sums must fit one Q15 carrier for |u_axis| <= 4. */
+    PICK(polarity_samples, MFOC_HFI_POLARITY_SAMPLES, c->polarity_samples != 0U &&
+        c->polarity_samples <= INT32_MAX / (16U * MFOC_Q_SCALE))
+    PICK(rest_speed, MFOC_HFI_REST_SPEED,
+        c->rest_speed >= MFOC_ZERO && mfoc_scalar_is_finite(c->rest_speed))
+    PU(rest_current, MFOC_HFI_REST_CURRENT, 2.0f)
+    PU(rest_voltage, MFOC_HFI_REST_VOLTAGE, 8.0f)
+    const uint64_t rest = MFOC_HFI_SAMPLES(CONFIG(rest_ms, MFOC_HFI_REST_MS));
+    if (validate && rest > UINT32_MAX) { return false; }
+    c->rest_samples = (uint32_t)rest;
+#endif
+#undef PU
+#undef PICK
+#undef CONFIG
+    return true;
+}
+
 void mfoc_hfi_Init(mfoc_hfi_t *hfi)
 {
-    *hfi = (mfoc_hfi_t){0};
+    memset(hfi, 0, offsetof(mfoc_hfi_t, tuning));
+    (void)_mfoc_hfi_Resolve(&hfi->tuning, NULL, false);
+}
+
+void mfoc_hfi_Reset(mfoc_hfi_t *hfi)
+{
+    /* Support first Step(NULL voltage) on an all-zero legacy instance. */
+    if (hfi->tuning.unlock_limit == 0U) { mfoc_hfi_Init(hfi); }
+    else { memset(hfi, 0, offsetof(mfoc_hfi_t, tuning)); }
+}
+
+mfoc_result_t mfoc_hfi_InitWithConfig(mfoc_hfi_t *hfi,
+    const mfoc_hfi_cfg_t *cfg)
+{
+    if (hfi == NULL) { return MFOC_RESULT_NULL; }
+    mfoc_hfi_tuning_t next;
+    if (!_mfoc_hfi_Resolve(&next, cfg, true)) { return MFOC_RESULT_OUT_OF_RANGE; }
+    hfi->tuning = next;
+    mfoc_hfi_Reset(hfi);
+    return MFOC_RESULT_OK;
 }
 
 /** @brief Extract the d axis modulo pi from two independent excitations.
@@ -75,40 +126,37 @@ void mfoc_hfi_Init(mfoc_hfi_t *hfi)
  * atan2(Gab+Gba, Gaa-Gbb) = 2*theta for Ld < Lq. */
 static bool _mfoc_hfi_Axis(const mfoc_hfi_t *hfi, mfoc_angle_t *axis)
 {
+    const mfoc_hfi_tuning_t *c = &hfi->tuning;
     const mfoc_ab_t *i = hfi->delta_i;
     const mfoc_ab_t *u = hfi->delta_u;
-    mfoc_hfi_product_t det = (mfoc_hfi_product_t)u[0].qAlpha * u[1].qBeta-
-        (mfoc_hfi_product_t)u[1].qAlpha * u[0].qBeta;
+    mfoc_observer_wide_t det = (mfoc_observer_wide_t)u[0].qAlpha * u[1].qBeta-
+        (mfoc_observer_wide_t)u[1].qAlpha * u[0].qBeta;
     mfoc_scalar_t response = mfoc_abs(i[0].qAlpha) + mfoc_abs(i[0].qBeta) +
         mfoc_abs(i[1].qAlpha) + mfoc_abs(i[1].qBeta);
-    if (det < (mfoc_hfi_product_t)MFOC_HFI_VOLTAGE * MFOC_HFI_VOLTAGE ||
-        response < MFOC_HFI_RESPONSE_MIN) { return false; }
-    mfoc_hfi_product_t aa = (mfoc_hfi_product_t)i[0].qAlpha * u[1].qBeta-
-        (mfoc_hfi_product_t)i[1].qAlpha * u[0].qBeta;
-    mfoc_hfi_product_t bb = (mfoc_hfi_product_t)i[1].qBeta * u[0].qAlpha-
-        (mfoc_hfi_product_t)i[0].qBeta * u[1].qAlpha;
-    mfoc_hfi_product_t ab = (mfoc_hfi_product_t)i[1].qAlpha * u[0].qAlpha-
-        (mfoc_hfi_product_t)i[0].qAlpha * u[1].qAlpha;
-    mfoc_hfi_product_t ba = (mfoc_hfi_product_t)i[0].qBeta * u[1].qBeta-
-        (mfoc_hfi_product_t)i[1].qBeta * u[0].qBeta;
-    mfoc_hfi_product_t x = (aa - bb) * MFOC_HFI_SALIENCY_SIGN;
-    mfoc_hfi_product_t y = (ab + ba) * MFOC_HFI_SALIENCY_SIGN;
-#if defined(MFOC_NUMERIC_FIXED) && \
-    MFOC_TRIG_BACKEND != MFOC_TRIG_BACKEND_EXTERNAL
-    const mfoc_hfi_product_t ax = x < 0 ? -x : x;
-    const mfoc_hfi_product_t ay = y < 0 ? -y : y;
-    mfoc_hfi_product_t magnitude = ax + ay;
-#else
-    mfoc_hfi_product_t magnitude = (x < 0 ? -x : x) + (y < 0 ? -y : y);
-#endif
-    mfoc_hfi_product_t trace = aa + bb;
+    if (det < (mfoc_observer_wide_t)c->voltage * c->voltage ||
+        response < c->response_min) { return false; }
+    mfoc_observer_wide_t aa = (mfoc_observer_wide_t)i[0].qAlpha * u[1].qBeta-
+        (mfoc_observer_wide_t)i[1].qAlpha * u[0].qBeta;
+    mfoc_observer_wide_t bb = (mfoc_observer_wide_t)i[1].qBeta * u[0].qAlpha-
+        (mfoc_observer_wide_t)i[0].qBeta * u[1].qAlpha;
+    mfoc_observer_wide_t ab = (mfoc_observer_wide_t)i[1].qAlpha * u[0].qAlpha-
+        (mfoc_observer_wide_t)i[0].qAlpha * u[1].qAlpha;
+    mfoc_observer_wide_t ba = (mfoc_observer_wide_t)i[0].qBeta * u[1].qBeta-
+        (mfoc_observer_wide_t)i[1].qBeta * u[0].qBeta;
+    mfoc_observer_wide_t x = aa - bb;
+    mfoc_observer_wide_t y = ab + ba;
+    if (c->saliency_sign < 0) { x = -x; y = -y; }
+    const mfoc_observer_wide_t ax = x < 0 ? -x : x;
+    const mfoc_observer_wide_t ay = y < 0 ? -y : y;
+    const mfoc_observer_wide_t magnitude = ax + ay;
+    mfoc_observer_wide_t trace = aa + bb;
     if (aa <= 0 || bb <= 0 || magnitude <= 0 || magnitude > 2 * trace ||
 #if defined(MFOC_NUMERIC_FIXED)
         /* trace > 0 and threshold is integral in Q15 counts. */
-        magnitude * MFOC_HFI_RATIO_SCALE < MFOC_HFI_SALIENCY_MIN * trace) {
+        magnitude * MFOC_ONE < c->saliency_min * trace) {
 #else
-        (mfoc_scalar_t)(magnitude * MFOC_HFI_RATIO_SCALE / trace) <
-        MFOC_HFI_SALIENCY_MIN) {
+        (mfoc_scalar_t)(magnitude * MFOC_ONE / trace) <
+        c->saliency_min) {
 #endif
         return false;
     }
@@ -136,19 +184,27 @@ static bool _mfoc_hfi_Axis(const mfoc_hfi_t *hfi, mfoc_angle_t *axis)
     mfoc_scalar_t x_unit = (mfoc_scalar_t)x;
 #else
     /* A target-supplied atan2 retains its normalized Q15 input range. */
-    mfoc_scalar_t y_unit = (mfoc_scalar_t)(y * MFOC_HFI_RATIO_SCALE / magnitude);
-    mfoc_scalar_t x_unit = (mfoc_scalar_t)(x * MFOC_HFI_RATIO_SCALE / magnitude);
+    mfoc_scalar_t y_unit = (mfoc_scalar_t)(y * MFOC_ONE / magnitude);
+    mfoc_scalar_t x_unit = (mfoc_scalar_t)(x * MFOC_ONE / magnitude);
 #endif
     *axis = mfoc_angle_atan2(y_unit, x_unit);
     axis->wBam32 >>= 1U;
     return true;
 }
 
-/** @brief Correct the phase predictor and integrate electrical speed.
- * @param hfi Tracker. @param axis Measured axis modulo pi. @return None.
- * @note Gains apply once per eight samples; error is electrical turns. */
-static void _mfoc_hfi_Track(mfoc_hfi_t *hfi, mfoc_angle_t axis)
+static bool _mfoc_hfi_Locked(const mfoc_hfi_t *hfi)
 {
+    return hfi->state == MFOC_HFI_TRACK &&
+           hfi->lock_count == hfi->tuning.lock_cycles;
+}
+
+/** @brief Correct the predictor and reject phase outliers once locked.
+ * @param hfi Tracker. @param axis Measured axis modulo pi.
+ * @return Whether the phase measurement was accepted.
+ * @note Gains apply once per eight samples; error is electrical turns. */
+static bool _mfoc_hfi_Track(mfoc_hfi_t *hfi, mfoc_angle_t axis)
+{
+    const mfoc_hfi_tuning_t *c = &hfi->tuning;
     if (!hfi->has_angle) {
         hfi->angle = axis;
         hfi->has_angle = true;
@@ -156,30 +212,29 @@ static void _mfoc_hfi_Track(mfoc_hfi_t *hfi, mfoc_angle_t axis)
     mfoc_scalar_t error = mfoc_angle_diff(axis, hfi->angle);
     if (error > MFOC_SCALAR(0.25f)) { error -= MFOC_HALF; }
     if (error < MFOC_SCALAR(-0.25f)) { error += MFOC_HALF; }
+    const bool within_lock_error = mfoc_abs(error) <= c->lock_error;
+    if (!within_lock_error && _mfoc_hfi_Locked(hfi)) { return false; }
     hfi->angle = mfoc_angle_add_scalar(hfi->angle,
-        mfoc_mul_wide(MFOC_HFI_PLL_KP, error));
+        mfoc_mul_wide(c->pll_kp, error));
 #if defined(MFOC_NUMERIC_FIXED)
-    hfi->speed_integral += (int64_t)MFOC_HFI_PLL_KI * error;
-    if (hfi->speed_integral > MFOC_HFI_SPEED_INTEGRAL_MAX) {
-        hfi->speed_integral = MFOC_HFI_SPEED_INTEGRAL_MAX;
-    }
-    if (hfi->speed_integral < -MFOC_HFI_SPEED_INTEGRAL_MAX) {
-        hfi->speed_integral = -MFOC_HFI_SPEED_INTEGRAL_MAX;
-    }
+    hfi->speed_integral += (int64_t)c->pll_ki * error;
+    const int64_t limit = (int64_t)c->speed_max * MFOC_Q_SCALE;
+    if (hfi->speed_integral > limit) { hfi->speed_integral = limit; }
+    if (hfi->speed_integral < -limit) { hfi->speed_integral = -limit; }
     hfi->speed = (mfoc_scalar_t)(hfi->speed_integral / MFOC_Q_SCALE);
 #else
-    hfi->speed = mfoc_sat(hfi->speed + MFOC_HFI_PLL_KI * error,
-                          -MFOC_HFI_SPEED_MAX, MFOC_HFI_SPEED_MAX);
+    hfi->speed = mfoc_sat(hfi->speed + c->pll_ki * error,
+                          -c->speed_max, c->speed_max);
 #endif
-    if (mfoc_abs(error) <= MFOC_HFI_LOCK_ERROR) {
-        if (hfi->lock_count < MFOC_HFI_LOCK_CYCLES) { ++hfi->lock_count; }
+    if (within_lock_error) {
+        if (hfi->lock_count < c->lock_cycles) { ++hfi->lock_count; }
     } else {
         hfi->lock_count = 0U;
     }
     if (hfi->state == MFOC_HFI_ACQUIRE &&
-        hfi->lock_count == MFOC_HFI_LOCK_CYCLES) {
+        hfi->lock_count == c->lock_cycles) {
 #if MFOC_HFI_ENABLE_POLARITY
-        if (mfoc_abs(hfi->speed) >= MFOC_HFI_REST_SPEED) { return; }
+        if (mfoc_abs(hfi->speed) >= c->rest_speed) { return true; }
         mfoc_angle_sincos(hfi->angle, &hfi->polarity.axis.qBeta,
                            &hfi->polarity.axis.qAlpha);
         hfi->speed = MFOC_ZERO;
@@ -192,6 +247,7 @@ static void _mfoc_hfi_Track(mfoc_hfi_t *hfi, mfoc_angle_t axis)
         hfi->state = MFOC_HFI_TRACK;
 #endif
     }
+    return true;
 }
 
 /** @brief Pair current increments with the carrier applied in the interval.
@@ -218,9 +274,10 @@ static void _mfoc_hfi_Demodulate(mfoc_hfi_t *hfi, const mfoc_ab_t *i,
                             (MFOC_HFI_CARRIER_SAMPLES - 1U));
     if (hfi->carrier == 0U) {
         mfoc_angle_t angle = {0U};
-        if (_mfoc_hfi_Axis(hfi, &angle)) {
-            _mfoc_hfi_Track(hfi, angle);
-        } else {
+        if (_mfoc_hfi_Axis(hfi, &angle) && _mfoc_hfi_Track(hfi, angle)) {
+            hfi->unlock_count = 0U;
+        } else if (!_mfoc_hfi_Locked(hfi) ||
+                   ++hfi->unlock_count >= hfi->tuning.unlock_limit) {
             hfi->lock_count = 0U;
             if (hfi->state == MFOC_HFI_TRACK) {
                 hfi->state = MFOC_HFI_FAILED;
@@ -236,29 +293,30 @@ static void _mfoc_hfi_Demodulate(mfoc_hfi_t *hfi, const mfoc_ab_t *i,
 static void _mfoc_hfi_PolarityCompare(mfoc_hfi_t *hfi,
     mfoc_scalar_t response)
 {
+    const mfoc_hfi_tuning_t *c = &hfi->tuning;
     mfoc_hfi_polarity_t *p = &hfi->polarity;
-    mfoc_hfi_product_t positive = (mfoc_hfi_product_t)p->positive_i * p->u_sum;
-    mfoc_hfi_product_t negative = (mfoc_hfi_product_t)response * p->positive_u;
+    mfoc_observer_wide_t positive = (mfoc_observer_wide_t)p->positive_i * p->u_sum;
+    mfoc_observer_wide_t negative = (mfoc_observer_wide_t)response * p->positive_u;
     mfoc_scalar_t contrast = (mfoc_scalar_t)((positive - negative) *
-        MFOC_HFI_RATIO_SCALE / (positive + negative));
+        MFOC_ONE / (positive + negative));
     /* Similar delivered volt-seconds are required: normalization cannot
      * repair a cancelled/clipped pulse or large resistive-waveform changes. */
     mfoc_scalar_t mismatch = (mfoc_scalar_t)(
-        (mfoc_hfi_product_t)mfoc_abs(p->positive_u - p->u_sum) *
-        MFOC_HFI_RATIO_SCALE / (p->positive_u + p->u_sum));
+        (mfoc_observer_wide_t)mfoc_abs(p->positive_u - p->u_sum) *
+        MFOC_ONE / (p->positive_u + p->u_sum));
     if (mismatch > MFOC_SCALAR(0.10f) ||
-        mfoc_abs(contrast) < MFOC_HFI_POLARITY_CONTRAST) {
+        mfoc_abs(contrast) < c->polarity_contrast) {
         hfi->state = MFOC_HFI_FAILED;
         return;
     }
-    int8_t vote = contrast * MFOC_HFI_POLARITY_SIGN > MFOC_ZERO ? 1 : -1;
+    int8_t vote = contrast * c->polarity_sign > MFOC_ZERO ? 1 : -1;
     if (p->pairs != 0U && vote != p->vote) {
         hfi->state = MFOC_HFI_FAILED;
         return;
     }
     p->vote = vote;
     ++p->pairs;
-    if (p->pairs < MFOC_HFI_POLARITY_PAIRS) {
+    if (p->pairs < c->polarity_pairs) {
         hfi->state = MFOC_HFI_SETTLE_POSITIVE;
     } else {
         if (vote < 0) { hfi->angle.wBam32 += UINT32_C(0x80000000); }
@@ -272,6 +330,7 @@ static void _mfoc_hfi_PolarityCompare(mfoc_hfi_t *hfi,
 static void _mfoc_hfi_PolarityStep(mfoc_hfi_t *hfi, const mfoc_ab_t *i,
     const mfoc_ab_t *u)
 {
+    const mfoc_hfi_tuning_t *c = &hfi->tuning;
     mfoc_hfi_polarity_t *p = &hfi->polarity;
     mfoc_scalar_t id = mfoc_mul_wide(i->qAlpha, p->axis.qAlpha) +
         mfoc_mul_wide(i->qBeta, p->axis.qBeta);
@@ -282,10 +341,10 @@ static void _mfoc_hfi_PolarityStep(mfoc_hfi_t *hfi, const mfoc_ab_t *i,
         /* A carrier command can still be in flight on entry to rest. */
         if (hfi->applied_tag != 0U) { return; }
 #endif
-        if (p->count < MFOC_HFI_REST_SAMPLES) { ++p->count; }
-        if (p->count < MFOC_HFI_REST_SAMPLES ||
-            mfoc_abs(i->qAlpha) + mfoc_abs(i->qBeta) > MFOC_HFI_REST_CURRENT ||
-            mfoc_abs(u->qAlpha) + mfoc_abs(u->qBeta) > MFOC_HFI_REST_VOLTAGE) {
+        if (p->count < hfi->tuning.rest_samples) { ++p->count; }
+        if (p->count < hfi->tuning.rest_samples ||
+            mfoc_abs(i->qAlpha) + mfoc_abs(i->qBeta) > c->rest_current ||
+            mfoc_abs(u->qAlpha) + mfoc_abs(u->qBeta) > c->rest_voltage) {
             return;
         }
         p->count = 0U;
@@ -319,19 +378,20 @@ static void _mfoc_hfi_PolarityStep(mfoc_hfi_t *hfi, const mfoc_ab_t *i,
     mfoc_scalar_t ud = mfoc_mul_wide(u->qAlpha, p->axis.qAlpha) +
         mfoc_mul_wide(u->qBeta, p->axis.qBeta);
     if (!positive) { ud = -ud; }
-    mfoc_hfi_product_t current_sq = (mfoc_hfi_product_t)i->qAlpha * i->qAlpha +
-        (mfoc_hfi_product_t)i->qBeta * i->qBeta;
-    if (ud <= MFOC_ZERO || current_sq >
-        MFOC_HFI_POLARITY_CURRENT_SQ_MAX) {
+    mfoc_observer_wide_t current_sq = (mfoc_observer_wide_t)i->qAlpha * i->qAlpha +
+        (mfoc_observer_wide_t)i->qBeta * i->qBeta;
+    const mfoc_observer_wide_t current_max = c->polarity_current_max;
+    if (ud <= MFOC_ZERO || current_sq > current_max * current_max) {
         hfi->state = MFOC_HFI_FAILED;
         return;
     }
     p->u_sum += ud;
     ++p->count;
-    if (p->count < MFOC_HFI_POLARITY_SAMPLES) { return; }
+    if (p->count < c->polarity_samples) { return; }
     mfoc_scalar_t response = positive ? id - p->i_start : p->i_start - id;
-    if (response < MFOC_HFI_RESPONSE_MIN ||
-        p->u_sum < MFOC_HFI_POLARITY_MIN_VOLTAGE_SUM) {
+    const mfoc_scalar_t min_voltage = c->polarity_voltage *
+        (mfoc_scalar_t)c->polarity_samples / 2;
+    if (response <= MFOC_ZERO || response < c->response_min || p->u_sum < min_voltage) {
         hfi->state = MFOC_HFI_FAILED;
         return;
     }
@@ -350,6 +410,7 @@ static void _mfoc_hfi_PolarityStep(mfoc_hfi_t *hfi, const mfoc_ab_t *i,
  * @param hfi Current sequence. @return Stationary alpha-beta voltage, V/Vbase. */
 static mfoc_ab_t _mfoc_hfi_Injection(mfoc_hfi_t *hfi)
 {
+    const mfoc_hfi_tuning_t *c = &hfi->tuning;
     mfoc_ab_t u = {0};
 #if MFOC_PWM_PRELOAD_DELAY
     hfi->applied_tag = hfi->pending_tag;
@@ -365,7 +426,7 @@ static mfoc_ab_t _mfoc_hfi_Injection(mfoc_hfi_t *hfi)
         uint8_t carrier = hfi->carrier;
 #endif
         mfoc_scalar_t amplitude = (carrier & 2U) == 0U ?
-            MFOC_HFI_VOLTAGE : -MFOC_HFI_VOLTAGE;
+            c->voltage : -c->voltage;
         if (carrier < 4U) { u.qAlpha = amplitude; }
         else { u.qBeta = amplitude; }
 #if MFOC_HFI_ENABLE_POLARITY
@@ -373,14 +434,15 @@ static mfoc_ab_t _mfoc_hfi_Injection(mfoc_hfi_t *hfi)
                hfi->state == MFOC_HFI_PULSE_NEGATIVE) {
 #if MFOC_PWM_PRELOAD_DELAY
         /* The last pulse is already preloaded; drain it before comparing. */
-        if (hfi->polarity.count == MFOC_HFI_POLARITY_SAMPLES - 1U) {
+        if (hfi->polarity.count == c->polarity_samples - 1U &&
+            hfi->applied_tag != 0U) {
             return u;
         }
         hfi->pending_tag = hfi->state == MFOC_HFI_PULSE_POSITIVE ?
             MFOC_HFI_TAG_POSITIVE : MFOC_HFI_TAG_NEGATIVE;
 #endif
         mfoc_scalar_t amplitude = hfi->state == MFOC_HFI_PULSE_POSITIVE ?
-            MFOC_HFI_POLARITY_VOLTAGE : -MFOC_HFI_POLARITY_VOLTAGE;
+            c->polarity_voltage : -c->polarity_voltage;
         u.qAlpha = mfoc_mul_wide(amplitude, hfi->polarity.axis.qAlpha);
         u.qBeta = mfoc_mul_wide(amplitude, hfi->polarity.axis.qBeta);
 #endif
@@ -395,27 +457,28 @@ static mfoc_ab_t _mfoc_hfi_Injection(mfoc_hfi_t *hfi)
 void mfoc_hfi_Step(mfoc_hfi_t *hfi, const mfoc_ab_t *i_ab_k,
     const mfoc_ab_t *u_previous, mfoc_hfi_output_t *output)
 {
-    if (u_previous == NULL) { mfoc_hfi_Init(hfi); }
+    if (i_ab_k == NULL || u_previous == NULL) {
+        mfoc_hfi_Reset(hfi);
+        if (i_ab_k == NULL) {
+            *output = (mfoc_hfi_output_t){0};
+            return;
+        }
+    }
 #if MFOC_PWM_PRELOAD_DELAY
     /* An empty pipeline or a rest interval has no carrier-group result. */
     hfi->carrier = MFOC_HFI_CARRIER_SAMPLES;
 #endif
     if (hfi->state != MFOC_HFI_TRACK && hfi->state != MFOC_HFI_FAILED) {
         ++hfi->startup_count;
-        if (hfi->startup_count > MFOC_HFI_STARTUP_SAMPLES) {
+        if (hfi->startup_count > hfi->tuning.startup_samples) {
             hfi->state = MFOC_HFI_FAILED;
         }
     }
-    if (hfi->has_current && u_previous != NULL) {
+    if (hfi->has_current) {
         if (hfi->state == MFOC_HFI_ACQUIRE || hfi->state == MFOC_HFI_TRACK) {
             /* Integrate in BAM32, not Q15 turns, to retain low-speed motion. */
-#if defined(MFOC_NUMERIC_FIXED)
-            int32_t delta = (int32_t)((int64_t)hfi->speed *
-                MFOC_HFI_PHASE_GAIN / MFOC_Q_SCALE);
-#else
-            int32_t delta = (int32_t)(hfi->speed *
-                                      MFOC_HFI_PHASE_GAIN);
-#endif
+            int32_t delta = (int32_t)((mfoc_observer_wide_t)hfi->speed *
+                MFOC_HFI_PHASE_GAIN / MFOC_ONE);
             hfi->angle.wBam32 += (uint32_t)delta;
 #if MFOC_PWM_PRELOAD_DELAY
             if (hfi->applied_tag != 0U) {
@@ -436,6 +499,5 @@ void mfoc_hfi_Step(mfoc_hfi_t *hfi, const mfoc_ab_t *i_ab_k,
     *output = (mfoc_hfi_output_t){
         .angle = hfi->angle, .speed = hfi->speed,
         .u_inject_ab = _mfoc_hfi_Injection(hfi),
-        .valid = hfi->state == MFOC_HFI_TRACK &&
-                 hfi->lock_count == MFOC_HFI_LOCK_CYCLES};
+        .valid = _mfoc_hfi_Locked(hfi)};
 }

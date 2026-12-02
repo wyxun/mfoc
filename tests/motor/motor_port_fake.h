@@ -44,6 +44,7 @@ typedef struct {
     unsigned port_inits;
     mfoc_port_cfg_t port_cfg;
     mfoc_feedback_cfg_t feedback_cfg;
+    mfoc_tick_t enable_delay_ticks;
     mfoc_tick_t time_ms;
 } motor_port_fake_t;
 extern motor_port_fake_t motor_port_fake;

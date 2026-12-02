@@ -23,8 +23,8 @@ mfoc_result_t mfoc_identification_inductance_InitTiming(
     /* At |u|, |i| <= 1 PU, bound the residual before scaling in Finish. */
     const int64_t max_residual = (int64_t)MFOC_IDENTIFICATION_L_SAMPLES *
         MFOC_Q_SCALE * (MFOC_Q_SCALE + MFOC_SCALAR(MFOC_MOTOR_RS_MAX_PU));
-    const int64_t max_quotient =
-        max_residual / MFOC_SCALAR(MFOC_IDENTIFICATION_L_DELTA_MIN);
+    const mfoc_scalar_t min_delta = MFOC_SCALAR(MFOC_IDENTIFICATION_L_DELTA_MIN);
+    const int64_t max_quotient = max_residual / (min_delta > 0 ? min_delta : 1);
     if (raw == 0 || raw > INT64_MAX / max_quotient) {
         return MFOC_RESULT_OUT_OF_RANGE;
     }

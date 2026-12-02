@@ -26,8 +26,11 @@ typedef struct {
 #if MFOC_FEEDBACK_ENABLE_EKF
     mfoc_ekf_t ekf;
 #endif
+#if MFOC_FEEDBACK_ENABLE_HFI
+    mfoc_hfi_t hfi;
+#endif
 #if !MFOC_FEEDBACK_ENABLE_SMO && !MFOC_FEEDBACK_ENABLE_FLUX && \
-    !MFOC_FEEDBACK_ENABLE_EKF
+    !MFOC_FEEDBACK_ENABLE_EKF && !MFOC_FEEDBACK_ENABLE_HFI
     bool unused;
 #endif
 } mfoc_feedback_prepared_t;

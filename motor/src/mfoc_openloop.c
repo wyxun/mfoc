@@ -13,8 +13,8 @@ mfoc_result_t mfoc_openloop_Init(mfoc_openloop_t *loop,
     const mfoc_openloop_cfg_t *cfg)
 {
     if (loop == NULL || cfg == NULL) { return MFOC_RESULT_NULL; }
-    if (cfg->sample_hz == 0U || cfg->speed_base_hz <= MFOC_ZERO ||
-        cfg->accel <= MFOC_ZERO) {
+    if (cfg->sample_hz == 0U ||
+        !(cfg->speed_base_hz > MFOC_ZERO && cfg->accel > MFOC_ZERO)) {
         return MFOC_RESULT_INVALID_ARGUMENT;
     }
     mfoc_openloop_t next = {0};
@@ -24,20 +24,27 @@ mfoc_result_t mfoc_openloop_Init(mfoc_openloop_t *loop,
     if (gain == 0U || gain > (uint64_t)(INT32_MAX / 2)) {
         return MFOC_RESULT_OUT_OF_RANGE;
     }
-    int64_t step = (int64_t)cfg->accel * (int64_t)gain/
-        (int64_t)cfg->sample_hz / MFOC_Q_SCALE;
-    if (step <= 0 || step > (int64_t)gain) {
-        return MFOC_RESULT_OUT_OF_RANGE;
-    }
+    const uint64_t denominator = (uint64_t)cfg->sample_hz * MFOC_Q_SCALE;
+    if ((uint64_t)cfg->accel > denominator) { return MFOC_RESULT_OUT_OF_RANGE; }
+    const uint64_t numerator = (uint64_t)cfg->accel * gain;
+    const uint64_t step = numerator / denominator;
+    /* Divide first so Q16 scaling cannot overflow at large accelerations. */
+    next.delta_step_frac =
+        (uint16_t)(((numerator % denominator) << 16U) / denominator);
 #else
     float gain = cfg->speed_base_hz * (4294967296.0f /
         (float)cfg->sample_hz);
     if (gain < 1.0f || gain > 1073741760.0f) {
         return MFOC_RESULT_OUT_OF_RANGE;
     }
-    float step = cfg->accel * (gain / (float)cfg->sample_hz);
-    if (step < 1.0f || step > gain) { return MFOC_RESULT_OUT_OF_RANGE; }
+    const float slew = cfg->accel * (gain / (float)cfg->sample_hz);
+    if (slew > gain) { return MFOC_RESULT_OUT_OF_RANGE; }
+    int32_t step = (int32_t)slew;
+    next.delta_step_frac = (uint16_t)((slew - (float)step) * 65536.0f);
 #endif
+    if (step == 0 && next.delta_step_frac == 0U) {
+        return MFOC_RESULT_OUT_OF_RANGE;
+    }
     next.gain = (int32_t)gain;
     next.delta_step = (int32_t)step;
     *loop = next;
@@ -51,6 +58,7 @@ void mfoc_openloop_Reset(mfoc_openloop_t *loop, mfoc_angle_t angle)
     loop->mode = MFOC_OPENLOOP_ALIGN;
     loop->angle = angle;
     loop->delta = 0;
+    loop->delta_frac = 0U;
     loop->target = 0;
 }
 
@@ -68,7 +76,7 @@ mfoc_result_t mfoc_openloop_SetSpeed(mfoc_openloop_t *loop,
 {
     if (loop == NULL) { return MFOC_RESULT_NULL; }
     if (loop->gain == 0) { return MFOC_RESULT_INVALID_STATE; }
-    if (speed < -MFOC_ONE || speed > MFOC_ONE) {
+    if (!(speed >= -MFOC_ONE && speed <= MFOC_ONE)) {
         return MFOC_RESULT_OUT_OF_RANGE;
     }
 #if defined(MFOC_NUMERIC_FIXED)
@@ -88,12 +96,22 @@ mfoc_result_t mfoc_openloop_SetSpeed(mfoc_openloop_t *loop,
 void mfoc_openloop_Step(mfoc_openloop_t *loop)
 {
     if (loop->mode == MFOC_OPENLOOP_ALIGN) { return; }
-    if (loop->delta < loop->target) {
-        loop->delta += loop->delta_step;
-        if (loop->delta > loop->target) { loop->delta = loop->target; }
-    } else if (loop->delta > loop->target) {
-        loop->delta -= loop->delta_step;
-        if (loop->delta < loop->target) { loop->delta = loop->target; }
-    } else { /* Target reached; hold the phase increment. */ }
-    loop->angle.wBam32 += (uint32_t)loop->delta;
+    const int32_t target = loop->target;
+    int32_t delta = loop->delta;
+    int32_t fraction = (int32_t)loop->delta_frac;
+    if (delta != target || fraction != 0) {
+        const int32_t step_frac = (int32_t)loop->delta_step_frac;
+        if (delta < target) {
+            fraction += step_frac;
+            delta += loop->delta_step + (fraction >= 65536 ? 1 : 0);
+            if (delta >= target) { delta = target; fraction = 0; }
+        } else {
+            fraction -= step_frac;
+            delta -= loop->delta_step + (fraction < 0 ? 1 : 0);
+            if (delta < target) { delta = target; fraction = 0; }
+        }
+        loop->delta = delta;
+        loop->delta_frac = (uint16_t)fraction;
+    }
+    loop->angle.wBam32 += (uint32_t)delta;
 }
