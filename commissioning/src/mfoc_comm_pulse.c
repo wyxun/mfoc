@@ -1,5 +1,6 @@
 #include "mfoc_comm_pulse.h"
 #if MFOC_COMMISSIONING_ENABLE
+#include <float.h>
 static void arm_level(mfoc_comm_pulse_t *p)
 {
     p->offset = mfoc_mul_pu(p->cfg.level[p->level], MFOC_SCALAR(.75f));
@@ -14,22 +15,17 @@ mfoc_result_t mfoc_comm_PulseBegin(mfoc_comm_pulse_t *p,
 {
     if (!p || !cfg) { return MFOC_RESULT_NULL; }
     if (!qualified_and_closed || (p->state != MFOC_COMM_OFF &&
-        p->state != MFOC_COMM_DONE)) {
-        return MFOC_RESULT_INVALID_STATE;
-    }
+        p->state != MFOC_COMM_DONE)) { return MFOC_RESULT_INVALID_STATE; }
     if (!cfg->levels || cfg->levels > 3 || !cfg->frame_budget ||
-        !cfg->cool_frames || !(cfg->settled_current >= 0 &&
-        cfg->settled_current < cfg->current_limit && cfg->delta_min > 0 &&
-        cfg->delta_min < cfg->current_limit) ||
-        !mfoc_scalar_is_finite(cfg->current_limit)) {
+        !cfg->cool_frames || !mfoc_scalar_is_finite(cfg->current_limit) ||
+        !(cfg->settled_current >= 0 && cfg->settled_current < cfg->current_limit &&
+          cfg->delta_min > 0 && cfg->delta_min < cfg->current_limit)) {
         return MFOC_RESULT_OUT_OF_RANGE;
     }
-    mfoc_scalar_t last = 0;
     for (unsigned i = 0; i < cfg->levels; ++i) {
-        if (!(cfg->level[i] > last && cfg->level[i] <= MFOC_SCALAR(.66665f))) {
-            return MFOC_RESULT_OUT_OF_RANGE;
-        }
-        last = cfg->level[i];
+        const mfoc_scalar_t previous = i == 0 ? MFOC_ZERO : cfg->level[i - 1U];
+        if (!(cfg->level[i] > previous &&
+            cfg->level[i] <= MFOC_SCALAR(.66665f))) { return MFOC_RESULT_OUT_OF_RANGE; }
     }
     *p = (mfoc_comm_pulse_t){.cfg = *cfg, .gates_closed = true};
     arm_level(p);
@@ -40,15 +36,13 @@ void mfoc_comm_PulseAbort(mfoc_comm_pulse_t *p, mfoc_comm_abort_t reason)
 {
     if (!p) { return; }
     p->stop_failed |= reason == MFOC_COMM_STOP_FAILED;
-    if (p->state != MFOC_COMM_ABORTED) {
-        p->axis = p->shot = 0; /* Discard the aborted level, including the staged frame. */
-        p->state = MFOC_COMM_ABORTED;
-        p->signal = MFOC_COMM_INSUFFICIENT;
-        p->reason = reason ? reason : MFOC_COMM_PORT_FAULT;
-        p->gates_closed = false;
-    }
+    if (p->state == MFOC_COMM_ABORTED) { return; }
+    p->axis = p->shot = 0; /* Discard the level, including the staged frame. */
+    p->state = MFOC_COMM_ABORTED;
+    p->signal = MFOC_COMM_INSUFFICIENT;
+    p->reason = reason ? reason : MFOC_COMM_PORT_FAULT;
+    p->gates_closed = false;
 }
-
 static mfoc_uvw_t difference(mfoc_uvw_t a, mfoc_uvw_t b)
 {
     return (mfoc_uvw_t){mfoc_sub_sat(a.qU, b.qU), mfoc_sub_sat(a.qV, b.qV),
@@ -58,11 +52,9 @@ static mfoc_uvw_t difference(mfoc_uvw_t a, mfoc_uvw_t b)
 mfoc_comm_action_t mfoc_comm_PulseStep(mfoc_comm_pulse_t *p,
     const mfoc_uvw_t *current, mfoc_uvw_t *duty)
 {
-    if (!p) { return MFOC_COMM_TRIP; }
-    if (p->state == MFOC_COMM_ABORTED) { return MFOC_COMM_TRIP; }
-    if (p->state != MFOC_COMM_COOL && p->state != MFOC_COMM_WAIT_SAMPLE) {
-        return MFOC_COMM_CLOSE;
-    }
+    if (!p || p->state == MFOC_COMM_ABORTED) { return MFOC_COMM_TRIP; }
+    if (p->state != MFOC_COMM_COOL &&
+        p->state != MFOC_COMM_WAIT_SAMPLE) { return MFOC_COMM_CLOSE; }
     p->gates_closed = false;
     mfoc_comm_abort_t fault = MFOC_COMM_NO_ABORT;
     if (!current || !duty) { fault = MFOC_COMM_SAMPLE; }
@@ -101,38 +93,46 @@ mfoc_comm_action_t mfoc_comm_PulseStep(mfoc_comm_pulse_t *p,
     return p->state == MFOC_COMM_WAIT_CLOSE ? MFOC_COMM_CLOSE : MFOC_COMM_WRITE;
 }
 
-/* Foreground only. Check the common response of the signed pair against
- * the neutral shot, then retain the part that changes sign with voltage. */
+/* Foreground only. FIXED compares doubled responses before rounding. */
 static mfoc_scalar_t demod(mfoc_scalar_t zero, mfoc_scalar_t plus,
-    mfoc_scalar_t minus, float floor, bool *strong, bool *consistent)
+    mfoc_scalar_t minus, mfoc_scalar_t floor, bool *strong, bool *consistent)
 {
-    float pos = mfoc_to_float(plus), neg = mfoc_to_float(minus);
-    float odd = pos * .5f - neg * .5f;
-    if (fabsf(odd) >= floor) { *strong = true; }
-    if (!(fabsf(pos * .5f + neg * .5f - mfoc_to_float(zero)) < floor) ||
-        fabsf(mfoc_to_float(zero)) >= floor) { *consistent = false; }
-    return mfoc_from_float(odd);
+#if defined(MFOC_NUMERIC_FIXED)
+    const int64_t odd = (int64_t)plus - minus, limit = (int64_t)floor * 2;
+    const int64_t common = (int64_t)plus + minus - (int64_t)zero * 2;
+    const bool common_ok = common > -limit && common < limit;
+    const int64_t rounded = (odd + (odd < 0 ? -1 : 1)) / 2;
+    const mfoc_scalar_t result = rounded > INT32_MAX ?
+        INT32_MAX : (mfoc_scalar_t)rounded; /* INT32_MIN already fits. */
+#else
+    const mfoc_scalar_t odd = plus * MFOC_HALF - minus * MFOC_HALF;
+    const mfoc_scalar_t mean = plus * MFOC_HALF + minus * MFOC_HALF;
+    const mfoc_scalar_t scale = mfoc_abs(mean) > FLT_MAX * MFOC_HALF ||
+        mfoc_abs(zero) > FLT_MAX * MFOC_HALF ? MFOC_HALF : MFOC_ONE;
+    const bool common_ok = mfoc_abs(mean * scale - zero * scale) < floor * scale;
+    const mfoc_scalar_t limit = floor, result = odd;
+#endif
+    if (odd >= limit || odd <= -limit) { *strong = true; }
+    if (!(common_ok && mfoc_abs(zero) < floor)) { *consistent = false; }
+    return result;
 }
-
 mfoc_result_t mfoc_comm_PulseFinishLevel(mfoc_comm_pulse_t *p, bool closed)
 {
     if (!p) { return MFOC_RESULT_NULL; }
-    if (p->state != MFOC_COMM_WAIT_CLOSE && p->state != MFOC_COMM_ABORTED) {
-        return MFOC_RESULT_INVALID_STATE;
-    }
+    if (p->state != MFOC_COMM_WAIT_CLOSE &&
+        p->state != MFOC_COMM_ABORTED) { return MFOC_RESULT_INVALID_STATE; }
     if (!closed) { mfoc_comm_PulseAbort(p, MFOC_COMM_STOP_FAILED); }
     p->gates_closed = closed;
     if (p->state == MFOC_COMM_ABORTED) { return MFOC_RESULT_SAFETY; }
     bool strong = false, consistent = true;
-    float floor = mfoc_to_float(p->cfg.delta_min);
+    const mfoc_scalar_t floor = p->cfg.delta_min;
     for (unsigned axis = 0; axis < 3; ++axis) {
         const mfoc_uvw_t *s = p->delta[axis];
-        p->response[axis].qU = demod(s[0].qU, s[1].qU, s[2].qU,
-            floor, &strong, &consistent);
-        p->response[axis].qV = demod(s[0].qV, s[1].qV, s[2].qV,
-            floor, &strong, &consistent);
-        p->response[axis].qW = demod(s[0].qW, s[1].qW, s[2].qW,
-            floor, &strong, &consistent);
+        p->response[axis] = (mfoc_uvw_t){
+            demod(s[0].qU, s[1].qU, s[2].qU, floor, &strong, &consistent),
+            demod(s[0].qV, s[1].qV, s[2].qV, floor, &strong, &consistent),
+            demod(s[0].qW, s[1].qW, s[2].qW, floor, &strong, &consistent),
+        };
     }
     if (!strong && consistent && p->level + 1 < p->cfg.levels) {
         ++p->level;

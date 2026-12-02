@@ -52,6 +52,15 @@ include mfoc/mfoc.mk
 CPPFLAGS += $(MFOC_INCLUDES) $(MFOC_MOTOR_CONFIG_FLAGS)
 ```
 
+GNU Make 工程在包含 `mfoc.mk` 前设置 `MFOC_COMMISSIONING_ENABLE := 1`，或在
+命令行运行 `make MFOC_COMMISSIONING_ENABLE=1`。这一项同时选入五个标定源文件，
+并通过 `MFOC_INCLUDES` 向应用、库和 Port 传递相同配置。默认值和显式 `0`
+均省去这五个对象。C 代码先包含 `mfoc_config.h` 或 MFOC 公共头，再读取开关。
+若项目配置头或编译器 `-D` 也定义了该宏，其值须与 Make 选择一致。
+按对象增量构建的宿主须将该选项纳入构建目录名或配置戳，切换时重建受影响对象。
+其他构建系统仍可用项目头或统一的 `-DMFOC_COMMISSIONING_ENABLE=1` 启用，
+并按 `mfoc.mk` 的显式清单添加源文件。
+
 独立库可以省略 `MFOC_MOTOR_CONFIG`，通过 `mfoc_motor_Init()` 传入实际电机参数。若启用 HFI 或辨识，电频率基值还要与同一构建的编译期设置一致（默认 400 Hz）。自己的 Makefile 可使用 `mfoc.mk` 提供的 `MFOC_MOTOR_CONFIG_FLAGS`。使用其他构建系统时，给库和应用统一定义 C 宏 `MFOC_MOTOR_CONFIG`，宏值为所选头文件的路径字符串。[选择入口](../include/mfoc_motor_config.h)
 
 ## 换电机时怎样选择和整定反馈

@@ -51,6 +51,10 @@ DEPS = build/replay-$(PROFILE).d
 CONFIG_STAMP = build/replay-$(PROFILE).motor-config
 MOTOR_CONFIG = $(or $(MFOC_MOTOR_CONFIG_PATH),default)
 
+ifeq ($(mfoc_comm_selected),1)
+    PROFILE := $(PROFILE)-comm1
+endif
+
 ifeq ($(OS),Windows_NT)
     CONFIG_STAMP_WIN = $(subst /,\,$(CONFIG_STAMP))
     PREV_CONFIG := $(subst ",,$(shell if exist "$(CONFIG_STAMP_WIN)" type "$(CONFIG_STAMP_WIN)"))

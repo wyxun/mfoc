@@ -64,7 +64,14 @@
 #endif
 
 /* Include active wiring and sensor commissioning in Motor. */
-#ifndef MFOC_COMMISSIONING_ENABLE
+/* mfoc.mk selects the sources and passes that choice to every consumer. */
+#if defined(MFOC_MAKE_COMMISSIONING) && defined(MFOC_COMMISSIONING_ENABLE)
+#if MFOC_COMMISSIONING_ENABLE != MFOC_MAKE_COMMISSIONING
+#error "MFOC_COMMISSIONING_ENABLE conflicts with the mfoc.mk source selection"
+#endif
+#elif defined(MFOC_MAKE_COMMISSIONING)
+#define MFOC_COMMISSIONING_ENABLE MFOC_MAKE_COMMISSIONING
+#elif !defined(MFOC_COMMISSIONING_ENABLE)
 #define MFOC_COMMISSIONING_ENABLE 0
 #endif
 
