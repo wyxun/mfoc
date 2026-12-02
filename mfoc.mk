@@ -44,3 +44,6 @@ MFOC_SOURCES = $(MFOC_ROOT)/math/src/mfoc_numeric.c                             
     $(MFOC_ROOT)/position/src/mfoc_flux.c                                       \
     $(MFOC_ROOT)/position/src/mfoc_ekf.c                                        \
     $(MFOC_ROOT)/position/src/mfoc_hfi.c
+
+MFOC_INCLUDE_DIRS += $(MFOC_ROOT)/commissioning/include
+MFOC_SOURCES += $(wildcard $(MFOC_ROOT)/commissioning/src/*.c)

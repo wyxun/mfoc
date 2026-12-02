@@ -181,6 +181,24 @@ __asm__(".pushsection .rodata.mfoc_abi,\"aGR\",%progbits,mfoc_ref_"
 #define mfoc_core_Reset MFOC_ABI_ENTRY(mfoc_core_Reset)
 #define mfoc_core_Step MFOC_ABI_ENTRY(mfoc_core_Step)
 
+/* Optional commissioning APIs. */
+#define mfoc_comm_CurrentCheck MFOC_ABI_ENTRY(mfoc_comm_CurrentCheck)
+#define mfoc_comm_EncoderBegin MFOC_ABI_ENTRY(mfoc_comm_EncoderBegin)
+#define mfoc_comm_EncoderFeed MFOC_ABI_ENTRY(mfoc_comm_EncoderFeed)
+#define mfoc_comm_EncoderFinish MFOC_ABI_ENTRY(mfoc_comm_EncoderFinish)
+#define mfoc_comm_EncoderStartSegment MFOC_ABI_ENTRY(mfoc_comm_EncoderStartSegment)
+#define mfoc_comm_HallBegin MFOC_ABI_ENTRY(mfoc_comm_HallBegin)
+#define mfoc_comm_HallFinish MFOC_ABI_ENTRY(mfoc_comm_HallFinish)
+#define mfoc_comm_HallObserve MFOC_ABI_ENTRY(mfoc_comm_HallObserve)
+#define mfoc_comm_HallStartPass MFOC_ABI_ENTRY(mfoc_comm_HallStartPass)
+#define mfoc_comm_PulseAbort MFOC_ABI_ENTRY(mfoc_comm_PulseAbort)
+#define mfoc_comm_PulseBegin MFOC_ABI_ENTRY(mfoc_comm_PulseBegin)
+#define mfoc_comm_PulseFinishLevel MFOC_ABI_ENTRY(mfoc_comm_PulseFinishLevel)
+#define mfoc_comm_PulseStep MFOC_ABI_ENTRY(mfoc_comm_PulseStep)
+#define mfoc_comm_SweepBegin MFOC_ABI_ENTRY(mfoc_comm_SweepBegin)
+#define mfoc_comm_SweepPoll MFOC_ABI_ENTRY(mfoc_comm_SweepPoll)
+#define mfoc_comm_SweepReference MFOC_ABI_ENTRY(mfoc_comm_SweepReference)
+
 /* Motor and Feedback APIs. */
 #define mfoc_motor_Init MFOC_ABI_ENTRY(mfoc_motor_Init)
 #define mfoc_motor_ApplyModel MFOC_ABI_ENTRY(mfoc_motor_ApplyModel)
