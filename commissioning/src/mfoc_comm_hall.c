@@ -103,7 +103,13 @@ void mfoc_comm_HallFinish(const mfoc_comm_hall_t *hall,
         .invalid_codes = hall->invalid_codes, .jump_edges = hall->jump_edges,
         .invalid_ticks = hall->invalid_ticks, .missing_code_mask = (uint8_t)~hall->seen,
     };
-    if (!find_cycle(hall, report->raw_order)) { return; }
+    uint8_t order[6] = {0};
+    if (!find_cycle(hall, order)) {
+        return;
+    }
+    for (unsigned int i = 0U; i < 6U; ++i) {
+        report->raw_order[i] = order[i];
+    }
     bool clean = !(hall->invalid_codes | hall->jump_edges | hall->invalid_ticks);
     report->sequence_verdict = clean ? MFOC_COMM_VERIFIED : MFOC_COMM_CANDIDATE;
     report->suspected_60deg_hall = (hall->seen & 0x81U) != 0U;

@@ -30,7 +30,8 @@ typedef struct {
     mfoc_hall_sector_t sectors[6];
     uint32_t samples[2][6], deviation_bam32[6]; /* From reported boundary. */
     uint32_t invalid_codes, jump_edges, invalid_ticks;
-    uint8_t raw_order[6], missing_code_mask; /* Raw order when cycle found. */
+    uint8_t raw_order[6]; /* All zeros without a confirmed cycle. */
+    uint8_t missing_code_mask;
     uint8_t suggested_xor_mask, alternative_xor_mask;
     bool suspected_60deg_hall, xor_mask_valid, table_valid;
 } mfoc_comm_hall_report_t;

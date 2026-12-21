@@ -155,6 +155,18 @@ int main(void)
     drive(&layout, &report, 0U, true);
     drive(&layout, &report, 0U, false);
 
+    /* A second pass with different wiring cannot confirm the first cycle. */
+    mfoc_comm_HallBegin(&check);
+    coast_pass(&check, &layout, true, false);
+    sim_pmsm_hall_t changed = layout;
+    changed.codes[4] = 7U; /* Same 1 -> 3 prefix, different successor. */
+    coast_pass(&check, &changed, false, false);
+    mfoc_comm_HallFinish(&check, 2U, &report);
+    assert(report.sequence_verdict == MFOC_COMM_INSUFFICIENT);
+    for (unsigned int i = 0U; i < 6U; ++i) {
+        assert(report.raw_order[i] == 0U);
+    }
+
     for (unsigned int i = 0U; i < 6U; i++) { layout.codes[i] ^= 3U; }
     mfoc_comm_HallBegin(&check);
     coast_pass(&check, &layout, true, false);
