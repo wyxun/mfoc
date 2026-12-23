@@ -182,12 +182,15 @@ mfoc_result_t mfoc_motor_ApplyModel(mfoc_motor_t *motor,
  * Use StartIdentification to start an experiment. A low-level experiment
  * already armed by the caller still owns Start, and all other startup
  * entry points reject that reservation before enabling PWM.
- * Retains a previously accepted current command. Failure to write
+ * START_BLOCKED leaves ordinary starts IDLE with references intact.
+ * Retry explicitly when ready. Failure to write
  * or enable PWM trips the motor. Port Init must already have succeeded.
  * Call in foreground; no bus read or angle acquisition occurs here. */
 mfoc_result_t mfoc_motor_Start(mfoc_motor_t *motor);
 #if MFOC_COMMISSIONING_ENABLE
-/** @brief Open a reserved power stage for one witnessed pulse level. */
+/** @brief Open a reserved power stage for one witnessed pulse level.
+ * Check bus readiness before reservation. After claim, any startup
+ * failure aborts the pulse, including a refusal before staging. */
 mfoc_result_t mfoc_motor_StartCommissioning(mfoc_motor_t *motor,
                                            mfoc_comm_pulse_t *pulse);
 #endif

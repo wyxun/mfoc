@@ -44,6 +44,20 @@ int main(void)
     assert(mfoc_motor_Stop(&motor) == MFOC_RESULT_OK);
 
     motor_port_fake.enable = MFOC_RESULT_IO;
+    motor_port_fake.sample = MFOC_RESULT_IO;
+    for (unsigned i = 0U; i < 2U; ++i) {
+        const unsigned stops = motor_port_fake.disables;
+        motor_port_fake.step_during_enable = &motor;
+        motor_port_fake.disable = i == 0U ? MFOC_RESULT_OK : MFOC_RESULT_IO;
+        assert(mfoc_motor_Start(&motor) == MFOC_RESULT_SAFETY);
+        assert(motor.state == MFOC_MOTOR_FAULT);
+        const uint32_t pwm = i == 0U ? 0U : MFOC_MOTOR_FAULT_PWM;
+        assert(motor.faults == (MFOC_MOTOR_FAULT_SAMPLE | pwm));
+        assert(motor_port_fake.disables == stops + 1U);
+        assert(motor_port_fake.enabled == (i != 0U));
+        motor_port_fake.disable = MFOC_RESULT_OK;
+        assert(mfoc_motor_ClearFault(&motor) == MFOC_RESULT_OK);
+    }
     assert(mfoc_motor_Start(&motor) == MFOC_RESULT_IO);
     assert(motor.state == MFOC_MOTOR_FAULT);
     assert(motor.faults == MFOC_MOTOR_FAULT_PWM);

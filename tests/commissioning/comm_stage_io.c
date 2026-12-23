@@ -133,6 +133,9 @@ mfoc_result_t mfoc_port_pwm_start(const mfoc_uvw_t *initial_duty)
     ++comm_fake.starts;
     if (comm_fake.open || comm_fake.locked ||
         comm_fake.cause != MFOC_COMM_NO_ABORT) { return MFOC_RESULT_SAFETY; }
+    if (comm_fake.start_blocked) {
+        return MFOC_RESULT_START_BLOCKED;
+    }
     comm_fake.duty = comm_fake.applied = *initial_duty;
     comm_fake.queued = neutral;
     comm_fake.pulse_armed = false;

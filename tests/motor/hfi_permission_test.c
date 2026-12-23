@@ -129,6 +129,41 @@ static void forced_step(mfoc_motor_t *motor)
     assert(motor_port_fake.duty.qW == expected.duty.qW);
 }
 
+static void blocked_start(mfoc_motor_t *motor)
+{
+    const mfoc_dq_t command = {MFOC_HALF, MFOC_ZERO};
+    const uint8_t policy = motor->feedback.hfi_mode;
+    assert(mfoc_motor_SetCurrent(motor, &command) == MFOC_RESULT_OK);
+    assert(mfoc_motor_SetSpeed(motor, MFOC_HALF) == MFOC_RESULT_OK);
+    motor_port_fake.enable = MFOC_RESULT_START_BLOCKED;
+    for (unsigned i = 0U; i < 2U; ++i) {
+        assert(mfoc_motor_Start(motor) == MFOC_RESULT_START_BLOCKED);
+        assert(mfoc_motor_HfiStart(motor) == MFOC_RESULT_START_BLOCKED);
+        assert(mfoc_motor_AlignStart(motor, MFOC_HALF, MFOC_HALF) ==
+               MFOC_RESULT_START_BLOCKED);
+        assert(mfoc_motor_OpenLoopStart(motor, MFOC_HALF, MFOC_HALF) ==
+               MFOC_RESULT_START_BLOCKED);
+        assert(motor->state == MFOC_MOTOR_IDLE && motor->faults == 0U);
+        assert(motor->feedback.hfi_mode == policy);
+        assert(!motor->hold_active && !motor->openloop_active);
+        assert(motor->openloop.angle.wBam32 == 0U);
+        assert(motor->current_cmd.qD == command.qD);
+        assert(motor->mode == MFOC_MOTOR_MODE_SPEED);
+        assert(motor->speed_ref == MFOC_HALF);
+        assert(!motor->previous_core_output_valid);
+        assert(!motor->previous_voltage_ab_valid);
+        assert(motor_port_fake.enables == 0U && motor_port_fake.disables == 0U);
+    }
+    /* A real enable failure must retain Trip's zero command. */
+    motor_port_fake.enable = MFOC_RESULT_IO;
+    assert(mfoc_motor_HfiStart(motor) == MFOC_RESULT_IO);
+    assert(motor->feedback.hfi_mode == policy);
+    assert(motor->current_cmd.qD == MFOC_ZERO);
+    assert(motor->faults == MFOC_MOTOR_FAULT_PWM);
+    assert(mfoc_motor_ClearFault(motor) == MFOC_RESULT_OK);
+    motor_port_fake.enable = MFOC_RESULT_OK;
+}
+
 int main(void)
 {
     const mfoc_pi_params_t pi = {MFOC_HALF, MFOC_SCALAR(0.0625f), -MFOC_ONE,
@@ -142,6 +177,7 @@ int main(void)
         .openloop = {.sample_hz = MFOC_MOTOR_RUN_FREQ_HZ, .accel = MFOC_HALF}};
     mfoc_motor_t motor = {0};
     assert(mfoc_motor_Init(&motor, &cfg) == MFOC_RESULT_OK);
+    blocked_start(&motor);
     motor_port_fake.feedback.angle.wBam32 = UINT32_C(0x20000000);
     explicit_start(&motor);
     assert(mfoc_motor_Stop(&motor) == MFOC_RESULT_OK);

@@ -191,6 +191,33 @@ static void aborted(mfoc_comm_abort_t reason)
     assert(mfoc_motor_StartCommissioning(&first, &pulse) != MFOC_RESULT_OK);
 }
 
+static void blocked_claims(void)
+{
+    reset(3U);
+    comm_fake.start_blocked = true;
+    assert(mfoc_motor_Start(&first) == MFOC_RESULT_START_BLOCKED);
+    assert(first.state == MFOC_MOTOR_IDLE && first.faults == 0U);
+    assert(!comm_fake.owner && !comm_fake.open && comm_fake.stops == 0U);
+    comm_fake.start_blocked = false;
+    assert(mfoc_motor_Start(&second) == MFOC_RESULT_OK);
+    assert(mfoc_motor_Stop(&second) == MFOC_RESULT_OK);
+
+    arm(3U);
+    comm_fake.start_blocked = true;
+    assert(mfoc_motor_StartCommissioning(&first, &pulse) == MFOC_RESULT_SAFETY);
+    assert(first.faults == MFOC_MOTOR_FAULT_PWM);
+    assert(!comm_fake.watchdog_armed && comm_fake.stops == 1U);
+    aborted(MFOC_COMM_PORT_FAULT);
+    assert(!comm_fake.owner);
+
+    arm(3U);
+    comm_fake.start_blocked = true;
+    comm_fake.disable = MFOC_RESULT_IO;
+    assert(mfoc_motor_StartCommissioning(&first, &pulse) == MFOC_RESULT_IO);
+    assert(first.state == MFOC_MOTOR_FAULT && comm_fake.locked);
+    assert(pulse.state == MFOC_COMM_ABORTED && pulse.stop_failed);
+}
+
 static void startup_faults(void)
 {
     arm(3U);
@@ -529,6 +556,7 @@ int main(int argc, char **argv)
     ownership_and_close();
     ordinary_stage_ownership();
     rearm_requires_stage_witness();
+    blocked_claims();
     startup_faults();
     stale_start_sample();
     break_before_finish();

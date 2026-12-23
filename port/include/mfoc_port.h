@@ -92,7 +92,9 @@ mfoc_result_t mfoc_port_pwm(const mfoc_uvw_t *duty);
 
 /** @brief Load initial duties, then start the phase outputs.
  * @param initial_duty Trusted U/V/W duties in [0,1].
- * @return Write/enable status; a physical startup fault returns SAFETY.
+ * @return START_BLOCKED only for a recoverable refusal before staging,
+ * with gates closed, no IRQ handoff and no fault. Leave no pending work.
+ * Physical faults return SAFETY. Never infer refusal from a failed enable.
  * @note Foreground startup. The target makes the initial duties effective
  * before enabling phase gates. An active physical fault prevents startup.
  * The target documents how an inactive, latched fault is acknowledged and

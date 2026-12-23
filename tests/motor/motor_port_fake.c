@@ -178,6 +178,9 @@ mfoc_result_t mfoc_port_pwm(const mfoc_uvw_t *duty)
  * @param initial_duty Startup command. @return Injected write/enable status. */
 mfoc_result_t mfoc_port_pwm_start(const mfoc_uvw_t *initial_duty)
 {
+    if (motor_port_fake.enable == MFOC_RESULT_START_BLOCKED) {
+        return MFOC_RESULT_START_BLOCKED;
+    }
     mfoc_result_t rc = mfoc_port_pwm(initial_duty);
     if (rc != MFOC_RESULT_OK) { return rc; }
     motor_port_fake.time_ms += motor_port_fake.enable_delay_ticks;

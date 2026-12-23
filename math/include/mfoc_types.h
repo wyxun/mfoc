@@ -56,6 +56,7 @@ typedef enum {
     MFOC_RESULT_INVALID_STATE,
     MFOC_RESULT_IO,
     MFOC_RESULT_SAFETY,
+    MFOC_RESULT_START_BLOCKED, /**< No output staged. Explicit retry only. */
 } mfoc_result_t;
 
 typedef struct { mfoc_scalar_t qAlpha; mfoc_scalar_t qBeta; } mfoc_ab_t;

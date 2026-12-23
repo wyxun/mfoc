@@ -169,6 +169,14 @@ static void timeout(void)
     check_failure(&motor.identification, MFOC_IDENTIFICATION_FAIL_TIMEOUT,
                   MFOC_IDENTIFICATION_STAGE_ALIGN);
     assert(mfoc_motor_ClearFault(&motor) == MFOC_RESULT_OK);
+    motor_port_fake.enable = MFOC_RESULT_START_BLOCKED;
+    assert(mfoc_motor_StartIdentification(&motor,
+        MFOC_IDENTIFICATION_RESISTANCE) == MFOC_RESULT_START_BLOCKED);
+    assert(motor.state == MFOC_MOTOR_IDLE && motor.faults == 0U);
+    assert(mfoc_identification_GetStatus(&motor.identification) ==
+           MFOC_IDENTIFICATION_ERROR);
+    check_failure(&motor.identification, MFOC_IDENTIFICATION_FAIL_TIMEOUT,
+                  MFOC_IDENTIFICATION_STAGE_ALIGN);
     motor_port_fake.enable = MFOC_RESULT_IO;
     assert(mfoc_motor_StartIdentification(&motor,
         MFOC_IDENTIFICATION_RESISTANCE) == MFOC_RESULT_IO);

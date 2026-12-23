@@ -30,6 +30,16 @@ static mfoc_motor_t start(int sign, uint32_t sample_hz, float base_hz)
     mfoc_motor_t motor = {0};
     assert(mfoc_motor_Init(&motor, &cfg) == MFOC_RESULT_OK);
     assert(mfoc_motor_SetCurrent(&motor, &current_command) == MFOC_RESULT_OK);
+    assert(mfoc_motor_SetSpeed(&motor, MFOC_HALF) == MFOC_RESULT_OK);
+    motor_port_fake.enable = MFOC_RESULT_START_BLOCKED;
+    assert(mfoc_motor_SensorlessStart(&motor, -MFOC_HALF,
+        MFOC_SCALAR(0.04f)) == MFOC_RESULT_START_BLOCKED);
+    assert(motor.state == MFOC_MOTOR_IDLE && motor.faults == 0U);
+    assert(motor.sensorless_start.state == MFOC_SENSORLESS_START_NONE);
+    assert(!motor.hold_active && !motor.openloop_active);
+    assert(motor.mode == MFOC_MOTOR_MODE_SPEED && motor.speed_ref == MFOC_HALF);
+    assert(motor.speed_iq == MFOC_ZERO && motor.openloop.angle.wBam32 == 0U);
+    motor_port_fake.enable = MFOC_RESULT_OK;
     assert(mfoc_motor_SensorlessStart(&motor, sign * MFOC_HALF,
         MFOC_SCALAR(0.04f)) == MFOC_RESULT_OK);
     assert(motor.sensorless_start.state == MFOC_SENSORLESS_START_RAMP && motor.hold_active);

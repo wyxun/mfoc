@@ -11,6 +11,7 @@ typedef struct {
     bool ready; /* Stage-owned one-shot admission for a witnessed level. */
     bool watchdog_armed; /* Survives software exit until a fresh gate readback. */
     mfoc_result_t sample, write, disable, first_step;
+    bool start_blocked;
     mfoc_uvw_t current, completed_duty, duty, applied, queued;
     unsigned reads, writes, attempts, starts, stops, active_intervals;
     unsigned epoch, open_epoch, sample_epoch, pulse_submitted, last_adc_epoch;

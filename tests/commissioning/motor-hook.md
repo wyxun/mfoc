@@ -6,7 +6,7 @@
 
 1. Port 按**物理功率级**管理占用。调用方持有算法会话，Port 静态绑定验证功率级、Motor 和会话匹配，并记录预留、活动及退出待见证状态。`mfoc_motor_t` 布局保持不变。多个 Motor 共享功率级时，普通和专用起桥均通过同一处串行仲裁，检查和取得占用是一次操作。诊断预留期间，其他 Motor 即使处于 `IDLE` 也不得开该桥。普通 Start、HFI、OpenLoop、Align、SensorlessStart 和辨识均检查预留后才修改模式。活动期也拒绝该 Motor 的 SetCurrent/SetSpeed 和模型变更。
 2. 专用前台入口为 `mfoc_motor_StartCommissioning(motor, pulse)`。从无故障 `IDLE` 开始，排除对齐、开环、辨识及其他激励占用。调用方预留会话后，用关桥见证和 Port 资格调用 `mfoc_comm_PulseBegin()`。专用入口只接受该功率级已预留的同一 Motor 和会话、`COOL` 以及新鲜关桥见证。Port 资格包括有效采样窗、实测装载与写入截止、独立 Break、ADC 失联关门及可见证的门控。
-3. 前台在开桥前撤销旧 `gates_closed` 见证，发布完整会话、限值、截止和活动归属，再启用独立监护。复用 `_mfoc_motor_StartPwm()` 的中性装载握手，并由 Port 检查首条用于差分的记录对应完整中性区间。AT32 的 `MFOC_PORT_IRQ_DURING_START=1` 可在 `pwm_start()` 返回前进入首拍。启动返回后保持抢占过程中写入的故障或终态。启动握手失败走现有 PWM 故障 Trip。
+3. 前台在开桥前撤销旧 `gates_closed` 见证，发布完整会话、限值、截止和活动归属，再启用独立监护。复用 `_mfoc_motor_StartPwm()` 的中性装载握手，并由 Port 检查首条用于差分的记录对应完整中性区间。AT32 的 `MFOC_PORT_IRQ_DURING_START=1` 可在 `pwm_start()` 返回前进入首拍。启动返回后保持抢占过程中写入的故障或终态。预约前须确认母线就绪。脉冲 claim 后启动握手失败（含 START_BLOCKED）走 PWM 故障 Trip 和会话中止，禁止以 NO_ABORT 退回 COOL。普通 claim 的 START_BLOCKED 可用 closed(NO_ABORT, OK) 释放归属。
 4. ADC IRQ 若在提交非中性值后消失，硬件或独立定时路径须保证非中性激励最多一个生效区间，并按独立截止撤门、锁存失帧原因。历史 200 µs 缺帧探针不能证明 50 µs 单拍上限。板级监护必须早于开桥。
 
 ## ISR 仲裁与唯一 PWM 提交
