@@ -134,6 +134,57 @@ static void bidirectional(void)
     assert(sweep.phase == MFOC_COMM_SWEEP_DONE && motor.faults == 0U);
 }
 
+/* A blocked reverse must discard the first leg as well. The next explicit
+ * Begin starts a fresh forward pass, even when the gate later becomes ready. */
+static void blocked_leg(bool bReverse)
+{
+    mfoc_motor_t tMotor = {0};
+    mfoc_comm_sweep_t tSweep = {0};
+    init_motor(&tMotor);
+    motor_port_fake.time_ms = 17U;
+    if (bReverse) {
+        assert(mfoc_comm_SweepBegin(&tSweep, &tMotor, &s_sweep_cfg,
+            motor_port_fake.time_ms, true) == MFOC_RESULT_OK);
+        settle_leg(&tSweep, true);
+        assert(mfoc_comm_SweepPoll(&tSweep, motor_port_fake.time_ms,
+            true, false, true) == MFOC_RESULT_OK);
+        assert(tSweep.phase == MFOC_COMM_WAIT_REVERSE);
+    }
+    const unsigned wEnables = motor_port_fake.enables;
+    const unsigned wDisables = motor_port_fake.disables;
+    const unsigned wWrites = motor_port_fake.writes;
+    motor_port_fake.enable = MFOC_RESULT_START_BLOCKED;
+    const mfoc_result_t eResult = bReverse ?
+        mfoc_comm_SweepPoll(&tSweep, motor_port_fake.time_ms, false, true, true) :
+        mfoc_comm_SweepBegin(&tSweep, &tMotor, &s_sweep_cfg, motor_port_fake.time_ms, true);
+    assert(eResult == MFOC_RESULT_START_BLOCKED);
+    assert(tMotor.state == MFOC_MOTOR_IDLE && tMotor.faults == 0U);
+    assert(!tMotor.hold_active && !tMotor.openloop_active && !motor_port_fake.enabled);
+    assert(tSweep.phase == MFOC_COMM_SWEEP_IDLE && tSweep.reason == MFOC_COMM_NO_ABORT);
+    assert(tSweep.hold_stamp == 0U && tSweep.target == 0);
+    motor_port_fake.enable = MFOC_RESULT_OK;
+    motor_port_fake.time_ms++;
+    assert(mfoc_comm_SweepPoll(&tSweep, motor_port_fake.time_ms,
+        true, true, true) == MFOC_RESULT_INVALID_STATE);
+    assert(!mfoc_comm_SweepReference(&tSweep, &(mfoc_angle_t){0}));
+    assert(motor_port_fake.enables == wEnables && motor_port_fake.disables == wDisables);
+    assert(motor_port_fake.writes == wWrites);
+    assert(mfoc_comm_SweepBegin(&tSweep, &tMotor, &s_sweep_cfg,
+        motor_port_fake.time_ms, true) == MFOC_RESULT_OK);
+    assert(tSweep.phase == MFOC_COMM_FORWARD && tSweep.target > 0);
+    assert(tSweep.started == motor_port_fake.time_ms);
+    settle_leg(&tSweep, true);
+    assert(mfoc_comm_SweepPoll(&tSweep, motor_port_fake.time_ms,
+        true, false, true) == MFOC_RESULT_OK);
+    motor_port_fake.enable = MFOC_RESULT_IO;
+    assert(mfoc_comm_SweepPoll(&tSweep, motor_port_fake.time_ms,
+        false, true, true) == MFOC_RESULT_IO);
+    assert(tSweep.phase == MFOC_COMM_SWEEP_FAILED && tSweep.reason == MFOC_COMM_PORT_FAULT);
+    assert(tSweep.hold_stamp == 0U && tSweep.target == 0);
+    assert(tMotor.state == MFOC_MOTOR_FAULT && tMotor.faults == MFOC_MOTOR_FAULT_PWM);
+    assert(!motor_port_fake.enabled);
+}
+
 static void cancelled_and_sample_fault(void)
 {
     mfoc_motor_t motor = {0};
@@ -185,6 +236,8 @@ int main(void)
     bidirectional();
     cancelled_and_sample_fault();
     stop_failure();
+    blocked_leg(false);
+    blocked_leg(true);
     puts("Commissioning sweep through real Motor passed");
     return 0;
 }

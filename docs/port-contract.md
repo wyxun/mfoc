@@ -62,6 +62,8 @@ Encoder 和 Hall 算法由库提供，目标适配持有选用的组件实例，
 
 普通启动阻断时释放普通 claim，清除输出历史，回到 IDLE，保留用户原有参考。专用启动撤销本次准备，恢复后由调用方显式重试。主动脉冲预约前必须确认母线就绪，claim 生效后阻断按 PWM 故障中止会话。若首帧 ISR 已 Trip，启动返回 SAFETY，保留原故障及停桥失败位，前台不重复停桥。
 
+双向扫动的正向启动与反向交接都遵守普通启动阻断契约。若 `mfoc_comm_SweepBegin` 或 `mfoc_comm_SweepPoll` 返回 `START_BLOCKED`，本次扫动已结束并回到 `SWEEP_IDLE`。调用方丢弃本次采集，重新确认条件后显式从正向开始。继续 Poll 返回 `INVALID_STATE`，不会自动重试。真实端口错误仍进入 `SWEEP_FAILED`。
+
 **Break 恢复。** 物理故障仍在时，两板启动都返回 `MFOC_RESULT_SAFETY`，相输出保持关闭。普通 duty 和 Stop 都保留历史锁存。故障源已解除、锁存仍在时，显式启动的行为如下。
 
 | 功率板 | 启动时遇到历史锁存 |

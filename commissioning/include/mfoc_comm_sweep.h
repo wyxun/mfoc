@@ -23,7 +23,9 @@ typedef struct {
     mfoc_result_t stop_result;
 } mfoc_comm_sweep_t;
 /** Starts from IDLE after verified wiring, gate closure and independent
- * motion/current/foreground-loss protection. Exclusively reserve Motor until done. */
+ * motion/current/foreground-loss protection. Exclusively reserve Motor until done.
+ * START_BLOCKED from Begin or Poll ends the sweep in IDLE. Discard captured
+ * data and explicitly Begin again to retry from the forward leg. */
 mfoc_result_t mfoc_comm_SweepBegin(mfoc_comm_sweep_t *s, mfoc_motor_t *m,
     const mfoc_comm_sweep_cfg_t *cfg, mfoc_tick_t now, bool qualified);
 /** Pair this commanded angle with the actual PWM interval and sensor tick.

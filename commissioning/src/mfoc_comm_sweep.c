@@ -12,10 +12,19 @@ static mfoc_result_t start_leg(mfoc_comm_sweep_t *s, mfoc_comm_sweep_phase_t leg
 {
     mfoc_scalar_t speed = leg == MFOC_COMM_FORWARD ? s->cfg.speed : -s->cfg.speed;
     mfoc_result_t rc = mfoc_motor_OpenLoopStart(s->motor, speed, s->cfg.id);
+    if (rc == MFOC_RESULT_START_BLOCKED) {
+        /* No output was armed for this leg. Discard even a completed forward
+         * leg so Poll cannot start reverse when the Port becomes ready. */
+        *s = (mfoc_comm_sweep_t){.motor = s->motor, .cfg = s->cfg,
+            .phase = MFOC_COMM_SWEEP_IDLE};
+        return rc;
+    }
     s->phase = rc == MFOC_RESULT_OK ? leg : MFOC_COMM_SWEEP_FAILED;
     s->hold_stamp = s->motor->hold_started;
     s->target = s->motor->openloop.target;
-    if (rc != MFOC_RESULT_OK) { s->reason = MFOC_COMM_PORT_FAULT; }
+    if (rc != MFOC_RESULT_OK) {
+        s->reason = MFOC_COMM_PORT_FAULT;
+    }
     return rc;
 }
 static bool owns_leg(const mfoc_comm_sweep_t *s)
