@@ -43,6 +43,7 @@ G431 的采样相位与 KCL 记录来自片内时标和电学响应。现有数�
 | 磁链、惯量，FLOAT/FIXED | 软件回放通过。G431 2804 在升速阶段触发估速保护，Rs 为 3.80 Ω 时仍未进入测量窗 | 待实机完成并验证重复性。未有可用实测参数；不以软件回放替代实验 |
 | 运行期母线更新 | 两板有软件碰撞回放。G431 有 SMO 模型的重拍台架记录 | 默认关闭。AT32 实机及额外组合按实际纳入范围验收 |
 
+[两对极合成电机辨识回放与上板前提](validation/identification-preboard.md) ·
 [辨识台架与 8 对方案](https://github.com/wyxun/modus_template/blob/f8a8beaf69ae0da1609b50836441d91f58280030/mfoc/docs/validation/2026-11-22-p09-g431-candidates.md) ·
 [EKF 台架](https://github.com/wyxun/modus_template/blob/f8a8beaf69ae0da1609b50836441d91f58280030/mfoc/docs/validation/2026-11-22-p10-g431-ekf.md) ·
 [母线碰撞回放](https://github.com/wyxun/modus_template/blob/f8a8beaf69ae0da1609b50836441d91f58280030/mfoc/docs/validation/2026-11-22-p12-runtime-bus-replay.md)

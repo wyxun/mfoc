@@ -17,6 +17,11 @@ $modelArguments = if ($ObserverIntegrated) { @('-DMFOC_TEST_INTEGRATED_OBSERVER=
 & $core -Tests motor_handover -Hfi 0 -Backend 2 -PwmPreloadDelay -SmoStaggerSpeedPi
 & $core @plant -Backend 2 -PwmPreloadDelay -ExtraArguments '-DMFOC_TEST_SENSORLESS_PLANT=1'
 
+& $core @plant -Backend 0 -PwmPreloadDelay -ControlHz 20000 `
+    -MotorConfig "$PSScriptRoot/motor_48v_test.h" -ExtraArguments @(
+        $overcurrent, '-DMFOC_TEST_IDENT_48V=1', '-DMFOC_PORT_IRQ_DURING_START=1',
+        '-DMFOC_MOTOR_MODEL_UPDATE_ENABLE=1', '-DMFOC_CORE_M_MAX=0.48f')
+
 $lowResistance = @('-DMFOC_TEST_IDENT_LOW_RS=1', '-DMFOC_MOTOR_MODEL_UPDATE_ENABLE=1',
     '-DMFOC_IDENTIFICATION_RS_MODULATION_LOW=0.0008f',
     '-DMFOC_IDENTIFICATION_RS_MODULATION_HIGH=0.0019f',

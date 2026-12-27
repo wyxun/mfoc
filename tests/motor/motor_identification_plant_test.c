@@ -12,7 +12,11 @@
 #include <stdio.h>
 
 /* Independent SI fixture. Mild saliency distinguishes swapped pulse axes. */
+#if defined(MFOC_TEST_IDENT_48V)
+#define POLE_PAIRS MFOC_MOTOR_POLE_PAIRS
+#else
 #define POLE_PAIRS 7U
+#endif
 #define IB_A ((double)MFOC_MOTOR_BASE_CURRENT_MILLIAMP / 1000.0)
 #define VB_V ((double)MFOC_MOTOR_BASE_VOLTAGE_MILLIVOLT / 1000.0)
 #define WB_RAD_S (6.283185307179586 * MFOC_MOTOR_BASE_ELECTRICAL_HZ)
@@ -40,7 +44,7 @@ static const physical_motor_t stock_2804 = {
 static const double friction = 1.5e-5; /* N m s / mechanical rad. */
 
 typedef enum {
-    SHAFT_LOCKED, /* Zero speed, d-axis physically aligned to alpha. */
+    SHAFT_LOCKED, /* Zero speed at the specified electrical angle. */
     SHAFT_FREE,
     SHAFT_DRIVEN, /* External prime mover imposes speed during capture. */
 } shaft_t;
@@ -277,7 +281,7 @@ static mfoc_result_t run(session_t *s, mfoc_identification_operation_t op,
     printf("%s Rs=%.2f ohm theta0=%.2f rad omega_e0=%.1f rad/s\n",
         names[op], plant->motor->rs, plant->state.angle_e,
         plant->state.omega_m * POLE_PAIRS);
-#if defined(MFOC_TEST_IDENT_LOW_RS)
+#if defined(MFOC_TEST_IDENT_LOW_RS) || defined(MFOC_TEST_IDENT_48V)
     assert(mfoc_motor_StartIdentification(motor, op) == MFOC_RESULT_OK);
 #else
     assert(mfoc_identification_Start(&motor->identification, &s->model, op,
@@ -363,6 +367,138 @@ static mfoc_result_t run(session_t *s, mfoc_identification_operation_t op,
     }
     return rc;
 }
+
+#if defined(MFOC_TEST_IDENT_48V)
+typedef enum {
+    ALIGNED,
+    STALE_BUS,
+    QUARTER_TURN,
+    EMPTY_SEED,
+    LOW_RESISTANCE,
+} locked_case_t;
+
+/* The electrical result has no flux yet. Explicitly re-initialize this
+ * test's NONE backend with the measured winding before releasing the rotor. */
+static void reinit_for_flux(session_t *ptSession, mfoc_motor_cfg_t tCfg,
+                            const physical_motor_t *ptWinding)
+{
+    mfoc_motor_t *ptMotor = &ptSession->motor;
+    mfoc_motor_params_t tElectrical;
+    assert(mfoc_motor_GetIdentificationResult(ptMotor, &tElectrical) == MFOC_RESULT_OK);
+    assert(tElectrical.flux == MFOC_ZERO);
+    const unsigned wWrites = motor_port_fake.writes;
+    const unsigned wEnables = motor_port_fake.enables;
+    const unsigned wDisables = motor_port_fake.disables;
+    assert(mfoc_motor_ApplyModel(ptMotor, &tElectrical) == MFOC_RESULT_OUT_OF_RANGE);
+    assert(mfoc_motor_StartIdentification(ptMotor, MFOC_IDENTIFICATION_FLUX) ==
+           MFOC_RESULT_INVALID_STATE);
+    assert(!motor_port_fake.enabled && ptMotor->state == MFOC_MOTOR_IDLE);
+    assert(motor_port_fake.writes == wWrites);
+    assert(motor_port_fake.enables == wEnables);
+    assert(motor_port_fake.disables == wDisables);
+    assert(ptMotor->params.pole_pairs == tCfg.params.pole_pairs);
+    assert(ptMotor->params.rs == tCfg.params.rs);
+    assert(ptMotor->params.ld == tCfg.params.ld);
+    assert(ptMotor->params.lq == tCfg.params.lq);
+    assert(ptMotor->params.flux == tCfg.params.flux);
+    assert(ptMotor->params.inertia == tCfg.params.inertia);
+    assert(mfoc_motor_GetIdentificationResult(ptMotor, &tCfg.params) == MFOC_RESULT_OK);
+    assert(tCfg.params.rs == tElectrical.rs && tCfg.params.ld == tElectrical.ld);
+    assert(tCfg.params.lq == tElectrical.lq && tCfg.params.flux == MFOC_ZERO);
+
+    assert(mfoc_motor_Init(ptMotor, &tCfg) == MFOC_RESULT_OK);
+    assert(motor_port_fake.port_inits == 2U && !motor_port_fake.enabled);
+    assert(mfoc_motor_UpdateBus(ptMotor) == MFOC_RESULT_OK);
+    plant_t tRotor = {.motor = ptWinding, .shaft = SHAFT_FREE,
+        .state = {.angle_e = 0.55}};
+    const mfoc_identification_operation_t eOp = MFOC_IDENTIFICATION_FLUX;
+    assert(run(ptSession, eOp, &tRotor, 0.0, MFOC_IDENTIFICATION_STAGE_NONE) ==
+           MFOC_RESULT_OK);
+    assert(tRotor.peak_current_pu <= mfoc_to_float(tCfg.limits.i_max));
+    assert(tRotor.peak_speed_e > 40.0 && tRotor.peak_speed_e <= 200.0);
+    assert(ptMotor->state == MFOC_MOTOR_IDLE && ptMotor->params.flux == MFOC_ZERO);
+    mfoc_motor_params_t tMeasured;
+    assert(mfoc_motor_GetIdentificationResult(ptMotor, &tMeasured) == MFOC_RESULT_OK);
+    check_result(tMeasured, eOp, tElectrical, ptWinding);
+    assert(mfoc_motor_ApplyModel(ptMotor, &tMeasured) == MFOC_RESULT_OK);
+    assert(ptMotor->params.flux == tMeasured.flux && !motor_port_fake.enabled);
+    puts("  FLUX accepted after explicit Init with the electrical result");
+}
+
+/* The plant sees the Port voltage. StartIdentification uses Core's last
+ * published voltage. The stale-bus and quarter-turn cases deliberately
+ * violate one physical precondition each and must never feed ApplyModel. */
+static void locked_48v(locked_case_t eCase, double dBusV)
+{
+    physical_motor_t tWinding = {1.5, 0.00080, 0.00102, 0.0039, 4.7e-6};
+    if (eCase == LOW_RESISTANCE) {
+        tWinding.rs = 0.10;
+    }
+    plant_t tPlant = {.motor = &tWinding, .shaft = SHAFT_LOCKED};
+    if (eCase == QUARTER_TURN) {
+        tPlant.state.angle_e = 1.5707963267948966;
+    }
+    const mfoc_identification_operation_t eOp = MFOC_IDENTIFICATION_ELECTRICAL;
+    session_t tSession = {.model = seed_model(eOp, &tWinding)};
+    if (eCase == EMPTY_SEED) {
+        tSession.model = (mfoc_motor_params_t){.pole_pairs = POLE_PAIRS};
+    }
+    const mfoc_pi_params_t tPi = {pu(.01), pu(.001), pu(-.4), pu(.4),
+        pu(-.3), pu(.3)};
+    const mfoc_motor_cfg_t tCfg = {
+        .current_base_milliamp = MFOC_MOTOR_BASE_CURRENT_MILLIAMP,
+        .voltage_base_millivolt = MFOC_MOTOR_BASE_VOLTAGE_MILLIVOLT,
+        .electrical_speed_base_hz = MFOC_SCALAR(MFOC_MOTOR_BASE_ELECTRICAL_HZ),
+        .params = tSession.model,
+        .limits = {.i_max = pu(.12), .i_fault = pu(.20),
+            .speed_max = pu(200.0 / WB_RAD_S)},
+        .core = {tPi, tPi, MFOC_ONE},
+    };
+    motor_port_fake = (motor_port_fake_t){.bus = pu(dBusV / VB_V),
+        .bus_configured = true};
+    mfoc_motor_t *ptMotor = &tSession.motor;
+    assert(mfoc_motor_Init(ptMotor, &tCfg) == MFOC_RESULT_OK);
+    if (eCase != STALE_BUS) {
+        assert(mfoc_motor_UpdateBus(ptMotor) == MFOC_RESULT_OK);
+    }
+    const double dCoreV = VB_V * mfoc_to_float(mfoc_core_GetBus(&ptMotor->core));
+    printf("Port=%.1f V Core=%.1f V ", dBusV, dCoreV);
+    const mfoc_result_t eRun = run(&tSession, eOp, &tPlant, 0.0,
+                                    MFOC_IDENTIFICATION_STAGE_NONE);
+    mfoc_motor_params_t tResult = {.pole_pairs = 19U};
+    const mfoc_result_t eRead = mfoc_motor_GetIdentificationResult(ptMotor, &tResult);
+    assert(ptMotor->params.rs == tSession.model.rs);
+    if (eCase == LOW_RESISTANCE) {
+        mfoc_identification_stage_t eStage;
+        assert(eRun == MFOC_RESULT_SAFETY && ptMotor->state == MFOC_MOTOR_FAULT);
+        assert(ptMotor->faults == MFOC_MOTOR_FAULT_EXTERNAL);
+        assert(mfoc_identification_GetFailReason(&ptMotor->identification,
+            &eStage) == MFOC_IDENTIFICATION_FAIL_OVERCURRENT);
+        assert(eStage == MFOC_IDENTIFICATION_STAGE_ALIGN);
+        assert(eRead == MFOC_RESULT_INVALID_STATE && tResult.pole_pairs == 19U);
+        puts("  ALIGN overcurrent, no result");
+        return;
+    }
+    assert(eRun == MFOC_RESULT_OK && eRead == MFOC_RESULT_OK);
+    assert(ptMotor->state == MFOC_MOTOR_IDLE && ptMotor->faults == 0U);
+    physical_motor_t tExpected = tWinding;
+    if (eCase == STALE_BUS) {
+        puts("  Invalid experiment: stale Core voltage scales R and L");
+        assert(dCoreV == 2.0 * dBusV);
+        tExpected.rs *= 2.0;
+        tExpected.ld *= 2.0;
+        tExpected.lq *= 2.0;
+    } else if (eCase == QUARTER_TURN) {
+        puts("  Invalid experiment: mechanical lock swaps d/q axes");
+        tExpected.ld = tWinding.lq;
+        tExpected.lq = tWinding.ld;
+    }
+    check_result(tResult, eOp, tSession.model, &tExpected);
+    if (eCase == EMPTY_SEED) {
+        reinit_for_flux(&tSession, tCfg, &tWinding);
+    }
+}
+#endif
 
 /** @brief Verify a successful measurement and retain its published parameters.
  * @param s Persistent session. @param op Experiment. @param plant SI fixture.
@@ -521,6 +657,15 @@ int main(void)
         (unsigned long)MFOC_MOTOR_BASE_VOLTAGE_MILLIVOLT,
         (unsigned long)MFOC_IDENTIFICATION_SPEED_BASE_HZ);
     check_locked_windings();
+#if defined(MFOC_TEST_IDENT_48V)
+    locked_48v(ALIGNED, 48.0);
+    locked_48v(ALIGNED, 24.0);
+    locked_48v(STALE_BUS, 24.0);
+    locked_48v(QUARTER_TURN, 48.0);
+    locked_48v(EMPTY_SEED, 48.0);
+    locked_48v(LOW_RESISTANCE, 12.0);
+    return 0;
+#endif
 #if defined(MFOC_TEST_SENSORLESS_PLANT)
     sensorless_tracking(1);
     sensorless_tracking(-1);
